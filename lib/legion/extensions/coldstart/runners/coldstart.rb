@@ -8,18 +8,17 @@ module Legion
           include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
                                                       Legion::Extensions::Helpers.const_defined?(:Lex, false)
 
-          def begin_imprint(**)
+          def begin_imprint(force: false, **)
             bootstrap.load_firmware
-            bootstrap.begin_imprint
-            dur = Helpers::Imprint::IMPRINT_DURATION
-            mul = Helpers::Imprint::IMPRINT_MULTIPLIER
-            tier = Helpers::Imprint::IMPRINT_CONSENT_TIER
-            log.info "[coldstart] imprint begun: duration=#{dur}s multiplier=#{mul}x consent=#{tier}"
+            bootstrap.begin_imprint(force: force)
+            mul = bootstrap.current_multiplier
+            log.info "[coldstart] imprint begun: force=#{force} multiplier=#{mul}x"
             {
-              started:          true,
-              imprint_duration: Helpers::Imprint::IMPRINT_DURATION,
-              multiplier:       Helpers::Imprint::IMPRINT_MULTIPLIER,
-              consent_tier:     Helpers::Imprint::IMPRINT_CONSENT_TIER
+              started:           true,
+              imprint_active:    bootstrap.imprint_active?,
+              multiplier:        mul,
+              observation_count: bootstrap.observation_count,
+              calibration_state: bootstrap.calibration_state
             }
           end
 
@@ -28,9 +27,10 @@ module Legion
             log.debug "[coldstart] observation: count=#{bootstrap.observation_count} " \
                       "calibration=#{bootstrap.calibration_state} layer=#{bootstrap.current_layer}"
             {
-              observation_count: bootstrap.observation_count,
-              calibration_state: bootstrap.calibration_state,
-              current_layer:     bootstrap.current_layer
+              observation_count:  bootstrap.observation_count,
+              calibration_state:  bootstrap.calibration_state,
+              current_layer:      bootstrap.current_layer,
+              current_multiplier: bootstrap.current_multiplier
             }
           end
 
@@ -47,8 +47,8 @@ module Legion
           end
 
           def current_multiplier(**)
+            multiplier = bootstrap.current_multiplier
             active = bootstrap.imprint_active?
-            multiplier = active ? Helpers::Imprint::IMPRINT_MULTIPLIER : 1.0
             log.debug "[coldstart] multiplier=#{multiplier} imprint_active=#{active}"
             { multiplier: multiplier, imprint_active: active }
           end
@@ -56,7 +56,7 @@ module Legion
           private
 
           def bootstrap
-            @bootstrap ||= Helpers::Bootstrap.new
+            Helpers::Bootstrap.instance
           end
         end
       end

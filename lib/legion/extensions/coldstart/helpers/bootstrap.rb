@@ -1,11 +1,28 @@
 # frozen_string_literal: true
 
+require 'monitor'
+
 module Legion
   module Extensions
     module Coldstart
       module Helpers
         class Bootstrap
           attr_reader :started_at, :observation_count, :firmware_loaded, :calibration_state
+
+          LOCK = Monitor.new
+          @instance = nil
+
+          class << self
+            def instance
+              LOCK.synchronize do
+                @instance ||= new
+              end
+            end
+
+            def reset!
+              LOCK.synchronize { @instance = nil }
+            end
+          end
 
           def initialize
             @started_at = nil
@@ -16,53 +33,67 @@ module Legion
           end
 
           def begin_imprint(force: false)
-            return if @started_at && !force
+            LOCK.synchronize do
+              return if @started_at && !force
 
-            @started_at = Time.now.utc
-            @calibration_state = :imprinting
-            save_to_local
+              @started_at = Time.now.utc
+              @observation_count = 0 if force
+              @calibration_state = :imprinting
+              save_to_local
+            end
           end
 
           def load_firmware
-            @firmware_loaded = true
-            save_to_local
+            LOCK.synchronize do
+              @firmware_loaded = true
+              save_to_local
+            end
           end
 
           def record_observation
-            @observation_count += 1
-            check_calibration_progress
-            save_to_local
+            LOCK.synchronize do
+              @observation_count += 1
+              check_calibration_progress
+              save_to_local
+            end
           end
 
           def imprint_active?
-            Imprint.imprint_active?(@started_at)
+            Imprint.imprint_active?(started_at: @started_at, observation_count: @observation_count)
+          end
+
+          def current_multiplier
+            Imprint.current_multiplier(started_at: @started_at, observation_count: @observation_count)
           end
 
           def current_layer
             return :firmware unless @firmware_loaded
 
-            Imprint.current_layer(@started_at, observations: @observation_count)
+            Imprint.current_layer(started_at: @started_at, observation_count: @observation_count)
           end
 
           def progress
             {
-              firmware_loaded:   @firmware_loaded,
-              imprint_active:    imprint_active?,
-              imprint_progress:  Imprint.imprint_progress(@started_at),
-              observation_count: @observation_count,
-              calibration_state: @calibration_state,
-              current_layer:     current_layer
+              firmware_loaded:    @firmware_loaded,
+              imprint_active:     imprint_active?,
+              imprint_progress:   Imprint.imprint_progress(started_at: @started_at, observation_count: @observation_count),
+              observation_count:  @observation_count,
+              calibration_state:  @calibration_state,
+              current_layer:      current_layer,
+              current_multiplier: current_multiplier
             }
           end
 
           private
 
           def check_calibration_progress
-            if @observation_count >= Imprint::IMPRINT_ENTROPY_BASELINE && !imprint_active?
-              @calibration_state = :calibrated
-            elsif @observation_count >= Imprint::IMPRINT_ENTROPY_BASELINE
-              @calibration_state = :baseline_established
-            end
+            return unless @observation_count >= Imprint::IMPRINT_ENTROPY_BASELINE
+
+            @calibration_state = if imprint_active?
+                                   :consolidating
+                                 else
+                                   :calibrated
+                                 end
           end
 
           def save_to_local
