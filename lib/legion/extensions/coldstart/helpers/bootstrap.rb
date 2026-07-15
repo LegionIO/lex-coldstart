@@ -74,12 +74,12 @@ module Legion
 
           def progress
             {
-              firmware_loaded:   @firmware_loaded,
-              imprint_active:    imprint_active?,
-              imprint_progress:  Imprint.imprint_progress(started_at: @started_at, observation_count: @observation_count),
-              observation_count: @observation_count,
-              calibration_state: @calibration_state,
-              current_layer:     current_layer,
+              firmware_loaded:    @firmware_loaded,
+              imprint_active:     imprint_active?,
+              imprint_progress:   Imprint.imprint_progress(started_at: @started_at, observation_count: @observation_count),
+              observation_count:  @observation_count,
+              calibration_state:  @calibration_state,
+              current_layer:      current_layer,
               current_multiplier: current_multiplier
             }
           end
@@ -87,13 +87,13 @@ module Legion
           private
 
           def check_calibration_progress
-            if @observation_count >= Imprint::IMPRINT_ENTROPY_BASELINE
-              if imprint_active?
-                @calibration_state = :consolidating
-              else
-                @calibration_state = :calibrated
-              end
-            end
+            return unless @observation_count >= Imprint::IMPRINT_ENTROPY_BASELINE
+
+            @calibration_state = if imprint_active?
+                                   :consolidating
+                                 else
+                                   :calibrated
+                                 end
           end
 
           def save_to_local

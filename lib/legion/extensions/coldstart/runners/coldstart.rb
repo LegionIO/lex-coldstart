@@ -14,11 +14,11 @@ module Legion
             mul = bootstrap.current_multiplier
             log.info "[coldstart] imprint begun: force=#{force} multiplier=#{mul}x"
             {
-              started:            true,
-              imprint_active:     bootstrap.imprint_active?,
-              multiplier:         mul,
-              observation_count:  bootstrap.observation_count,
-              calibration_state:  bootstrap.calibration_state
+              started:           true,
+              imprint_active:    bootstrap.imprint_active?,
+              multiplier:        mul,
+              observation_count: bootstrap.observation_count,
+              calibration_state: bootstrap.calibration_state
             }
           end
 
