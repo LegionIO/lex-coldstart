@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.5] - 2026-07-15
+### Changed
+- Shared Bootstrap singleton, interaction-denominated imprint window replacing wall-clock
+
 ## [0.1.4] - 2026-04-03
 
 ### Changed
