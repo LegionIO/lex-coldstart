@@ -10,13 +10,11 @@ module Legion
       class Client
         include Runners::Coldstart
 
-        def initialize(**)
-          @bootstrap = Helpers::Bootstrap.new
-        end
-
         private
 
-        attr_reader :bootstrap
+        def bootstrap
+          Helpers::Bootstrap.instance
+        end
       end
     end
   end
