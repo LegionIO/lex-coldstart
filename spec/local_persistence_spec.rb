@@ -13,6 +13,7 @@ RSpec.describe 'lex-coldstart local persistence' do
   before do
     Sequel::TimestampMigrator.new(db, migration_path).run
     stub_const('Legion::Data::Local', local_mod)
+    Legion::Extensions::Coldstart::Helpers::Bootstrap.reset!
   end
 
   let(:local_mod) do
@@ -24,6 +25,7 @@ RSpec.describe 'lex-coldstart local persistence' do
   end
 
   def fresh_bootstrap
+    Legion::Extensions::Coldstart::Helpers::Bootstrap.reset!
     Legion::Extensions::Coldstart::Helpers::Bootstrap.new
   end
 
@@ -52,7 +54,7 @@ RSpec.describe 'lex-coldstart local persistence' do
   end
 
   describe 'started_at preservation (imprint window survives restarts)' do
-    it 'restores started_at so the 7-day window continues from the original time' do
+    it 'restores started_at so the window continues from the original time' do
       b = fresh_bootstrap
       b.begin_imprint
       original_started_at = b.started_at
@@ -62,7 +64,7 @@ RSpec.describe 'lex-coldstart local persistence' do
       expect(b2.started_at.to_i).to be_within(1).of(original_started_at.to_i)
     end
 
-    it 'reports imprint still active after reload within the 7-day window' do
+    it 'reports imprint still active after reload when under baseline' do
       b = fresh_bootstrap
       b.begin_imprint
       b2 = fresh_bootstrap
@@ -106,10 +108,9 @@ RSpec.describe 'lex-coldstart local persistence' do
   end
 
   describe 'calibration_state symbol round-trip' do
-    %i[not_started imprinting baseline_established calibrated].each do |state|
+    %i[not_started imprinting consolidating calibrated].each do |state|
       it "persists and restores :#{state}" do
         fresh_bootstrap
-        # Force the state directly through the DB to test all symbol variants
         db[:bootstrap_state].where(id: 1).delete
         db[:bootstrap_state].insert(
           id:                1,

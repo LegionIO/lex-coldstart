@@ -5,11 +5,21 @@ require 'legion/extensions/coldstart/client'
 RSpec.describe Legion::Extensions::Coldstart::Runners::Coldstart do
   let(:client) { Legion::Extensions::Coldstart::Client.new }
 
+  before { Legion::Extensions::Coldstart::Helpers::Bootstrap.reset! }
+
   describe '#begin_imprint' do
     it 'starts the imprint window' do
       result = client.begin_imprint
       expect(result[:started]).to be true
       expect(result[:multiplier]).to eq(3.0)
+    end
+
+    it 'supports force restart' do
+      client.begin_imprint
+      5.times { client.record_observation }
+      result = client.begin_imprint(force: true)
+      expect(result[:started]).to be true
+      expect(result[:observation_count]).to eq(0)
     end
   end
 
@@ -20,11 +30,19 @@ RSpec.describe Legion::Extensions::Coldstart::Runners::Coldstart do
       expect(result[:observation_count]).to eq(1)
     end
 
-    it 'transitions calibration state at baseline threshold' do
+    it 'transitions calibration state to consolidating at baseline threshold' do
       client.begin_imprint
       50.times { client.record_observation }
       result = client.record_observation
-      expect(result[:calibration_state]).to eq(:baseline_established)
+      expect(result[:calibration_state]).to eq(:consolidating)
+    end
+
+    it 'returns current multiplier that ramps down after baseline' do
+      client.begin_imprint
+      51.times { client.record_observation }
+      result = client.current_multiplier
+      expect(result[:multiplier]).to be < 3.0
+      expect(result[:multiplier]).to be > 1.0
     end
   end
 
@@ -49,6 +67,13 @@ RSpec.describe Legion::Extensions::Coldstart::Runners::Coldstart do
       result = client.imprint_active?
       expect(result[:active]).to be true
     end
+
+    it 'returns false after full observation ramp completes' do
+      client.begin_imprint
+      100.times { client.record_observation }
+      result = client.imprint_active?
+      expect(result[:active]).to be false
+    end
   end
 
   describe '#current_multiplier' do
@@ -57,10 +82,22 @@ RSpec.describe Legion::Extensions::Coldstart::Runners::Coldstart do
       expect(result[:multiplier]).to eq(1.0)
     end
 
-    it 'returns 3.0 during imprint' do
+    it 'returns 3.0 at start of imprint' do
       client.begin_imprint
       result = client.current_multiplier
       expect(result[:multiplier]).to eq(3.0)
+    end
+
+    it 'ramps from 3.0 to 1.0 over the tail' do
+      client.begin_imprint
+      75.times { client.record_observation }
+      mid_result = client.current_multiplier
+      expect(mid_result[:multiplier]).to be < 3.0
+      expect(mid_result[:multiplier]).to be > 1.0
+
+      25.times { client.record_observation }
+      end_result = client.current_multiplier
+      expect(end_result[:multiplier]).to eq(1.0)
     end
   end
 end
