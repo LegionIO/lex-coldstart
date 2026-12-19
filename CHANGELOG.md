@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.6] - 2026-12-18
+### Added
+- `Legion::Extensions::Coldstart::Helpers::Imprint.initiative_uncertainty` measures the remaining imprint window from one relationship's accepted observations. It never advances shared bootstrap state.
+
 ## [0.1.5] - 2026-07-15
 ### Changed
 - Shared Bootstrap singleton, interaction-denominated imprint window replacing wall-clock
