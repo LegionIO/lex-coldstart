@@ -53,6 +53,50 @@ RSpec.describe 'lex-coldstart local persistence' do
     end
   end
 
+  describe 'changing the imprint window across restarts' do
+    let(:configuration) { Legion::Settings[:extensions][:coldstart] }
+
+    around do |example|
+      previous = Legion::Settings.loader
+      Legion::Settings.loader = Legion::Settings::Loader.new
+      Legion::Settings[:extensions][:coldstart] = { imprint_entropy_baseline: 2, imprint_ramp_length: 2, imprint_max_multiplier: 2.0 }
+      example.run
+    ensure
+      Legion::Settings.loader = previous
+      Legion::Extensions::Coldstart::Helpers::Bootstrap.reset!
+    end
+
+    it 'reinterprets stored counts without rewriting evidence or changing the firmware phase' do
+      bootstrap = fresh_bootstrap
+      expect(bootstrap.current_layer).to eq(:firmware)
+      bootstrap.load_firmware
+      bootstrap.begin_imprint
+      3.times { bootstrap.record_observation }
+      expect(bootstrap.progress).to include(calibration_state: :consolidating, current_multiplier: 1.5, imprint_progress: 0.75)
+      row = db[:bootstrap_state].first
+      configuration[:imprint_entropy_baseline] = 4
+      restored = fresh_bootstrap
+      expect(restored.progress).to include(calibration_state: :imprinting, current_multiplier: 2.0, imprint_progress: 0.5,
+                                           firmware_loaded: true, observation_count: 3)
+      configuration[:imprint_entropy_baseline] = 1
+      expect(restored.progress).to include(calibration_state: :calibrated, current_layer: :continuous_learning, current_multiplier: 1.0)
+      expect(db[:bootstrap_state].first).to eq(row)
+      expect(Legion::Extensions::Coldstart::Helpers::Imprint.initiative_uncertainty(imprint: {})).to eq(1.0)
+    end
+
+    it 'does not count or reset observations with an invalid policy' do
+      bootstrap = fresh_bootstrap
+      bootstrap.begin_imprint
+      bootstrap.record_observation
+      row = db[:bootstrap_state].first
+      configuration[:imprint_ramp_length] = 0
+      expect { bootstrap.record_observation }.to raise_error(ArgumentError, /imprint_ramp_length/)
+      expect { bootstrap.begin_imprint(force: true) }.to raise_error(ArgumentError, /imprint_ramp_length/)
+      expect(bootstrap.observation_count).to eq(1)
+      expect(db[:bootstrap_state].first).to eq(row)
+    end
+  end
+
   describe 'started_at preservation (imprint window survives restarts)' do
     it 'restores started_at so the window continues from the original time' do
       b = fresh_bootstrap

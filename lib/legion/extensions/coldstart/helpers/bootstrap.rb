@@ -1,13 +1,14 @@
 # frozen_string_literal: true
 
 require 'monitor'
+require 'legion/extensions/coldstart/helpers/imprint'
 
 module Legion
   module Extensions
     module Coldstart
       module Helpers
         class Bootstrap
-          attr_reader :started_at, :observation_count, :firmware_loaded, :calibration_state
+          attr_reader :started_at, :observation_count, :firmware_loaded
 
           LOCK = Monitor.new
           @instance = nil
@@ -32,13 +33,16 @@ module Legion
             load_from_local
           end
 
-          def begin_imprint(force: false)
+          def begin_imprint(force: false, **)
             LOCK.synchronize do
               return if @started_at && !force
 
-              @started_at = Time.now.utc
-              @observation_count = 0 if force
-              @calibration_state = :imprinting
+              started = Time.now.utc
+              count = force ? 0 : @observation_count
+              state = Legion::Extensions::Coldstart::Helpers::Imprint.window(started_at: started, observation_count: count)
+              @started_at = started
+              @observation_count = count
+              @calibration_state = state[:calibration_state]
               save_to_local
             end
           end
@@ -50,51 +54,42 @@ module Legion
             end
           end
 
-          def record_observation
+          def record_observation(**)
             LOCK.synchronize do
-              @observation_count += 1
-              check_calibration_progress
+              count = @observation_count + 1
+              state = Legion::Extensions::Coldstart::Helpers::Imprint.window(started_at: @started_at, observation_count: count)
+              @observation_count = count
+              @calibration_state = state[:calibration_state]
               save_to_local
             end
           end
 
-          def imprint_active?
-            Imprint.imprint_active?(started_at: @started_at, observation_count: @observation_count)
+          def imprint_active?(**)
+            progress[:imprint_active]
           end
 
-          def current_multiplier
-            Imprint.current_multiplier(started_at: @started_at, observation_count: @observation_count)
+          def current_multiplier(**)
+            progress[:current_multiplier]
           end
 
-          def current_layer
-            return :firmware unless @firmware_loaded
-
-            Imprint.current_layer(started_at: @started_at, observation_count: @observation_count)
+          def current_layer(**)
+            progress[:current_layer]
           end
 
-          def progress
-            {
-              firmware_loaded:    @firmware_loaded,
-              imprint_active:     imprint_active?,
-              imprint_progress:   Imprint.imprint_progress(started_at: @started_at, observation_count: @observation_count),
-              observation_count:  @observation_count,
-              calibration_state:  @calibration_state,
-              current_layer:      current_layer,
-              current_multiplier: current_multiplier
-            }
+          def calibration_state(**)
+            progress[:calibration_state]
+          end
+
+          def progress(**)
+            LOCK.synchronize do
+              state = Legion::Extensions::Coldstart::Helpers::Imprint.window(started_at: @started_at, observation_count: @observation_count)
+              state[:current_layer] = :firmware unless @firmware_loaded
+              state[:calibration_state] = @calibration_state unless @started_at
+              state.merge(firmware_loaded: @firmware_loaded, observation_count: @observation_count)
+            end
           end
 
           private
-
-          def check_calibration_progress
-            return unless @observation_count >= Imprint::IMPRINT_ENTROPY_BASELINE
-
-            @calibration_state = if imprint_active?
-                                   :consolidating
-                                 else
-                                   :calibrated
-                                 end
-          end
 
           def save_to_local
             return unless defined?(Legion::Data::Local) && Legion::Data::Local.connected?

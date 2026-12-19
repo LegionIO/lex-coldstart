@@ -4,24 +4,47 @@ Imprint window and bootstrap calibration for brain-modeled agentic AI. Manages t
 
 ## Overview
 
-`lex-coldstart` tracks the beginning of an agent's learning period. The first 50 observations use a 3× learning multiplier. It then falls to 1× over 50 more observations. The window depends on observed interactions. Consent and action permissions remain with the host.
+`lex-coldstart` tracks the beginning of an agent's learning period. By default, the first 50 observations use a 3× learning multiplier. It then falls to 1× over 50 more observations. The window depends on observed interactions. Consent and action permissions remain with the host.
 
 ## Learning Phases
 
 | Phase | Description |
 |-------|-------------|
 | `firmware` | Hardcoded values loaded before any observations |
-| `imprint_window` | First 100 observations with a gradual return to ordinary learning |
+| `imprint_window` | Baseline and ramp, 100 observations by default |
 | `continuous_learning` | Post-imprint — normal operation |
 
-## Key Parameters
+## Imprint settings
 
-| Parameter | Value | Description |
-|-----------|-------|-------------|
-| Imprint duration | 100 observations | Length of the imprint window |
-| Imprint multiplier | 3.0× to 1.0× | Learning boost during imprint |
-| Entropy baseline | 50 observations | Minimum before entropy is meaningful |
-| Self-play iterations | 100 | Bootstrap trace generation count |
+The host and standalone helper read `extensions.coldstart`. Omitted keys keep their defaults.
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `imprint_entropy_baseline` | 50 | Observations at the initial multiplier |
+| `imprint_ramp_length` | 50 | Additional observations needed to reach 1× |
+| `imprint_max_multiplier` | 3.0 | Initial learning multiplier, a finite number of at least 1 |
+| `imprint_safety_bound_seconds` | 2592000 | Positive, finite elapsed time for `safety_bound_exceeded?` (30 days by default) |
+
+Both observation counts must be positive integers. Their sum must fit the exact
+integer range of a Ruby Float (up to 2⁵³). Invalid settings raise `ArgumentError`
+before the helper records an observation or resets the count. A setting change
+recomputes progress from the existing count. It leaves the stored history and
+start time intact. Crossing the elapsed-time bound alone never adds observations
+or ends imprinting.
+
+For a 60-observation window with a 2× peak, use the following settings.
+
+```json
+{
+  "extensions": {
+    "coldstart": {
+      "imprint_entropy_baseline": 20,
+      "imprint_ramp_length": 40,
+      "imprint_max_multiplier": 2.0
+    }
+  }
+}
+```
 
 ## Installation
 
@@ -78,14 +101,15 @@ client.coldstart_progress
 | State | Condition |
 |-------|-----------|
 | `:not_started` | Before `begin_imprint` |
-| `:imprinting` | Fewer than 50 observations after imprint begins |
-| `:consolidating` | 50 through 99 observations after imprint begins |
-| `:calibrated` | 100 or more observations after imprint begins |
+| `:imprinting` | Below the configured baseline |
+| `:consolidating` | At the baseline and through the ramp |
+| `:calibrated` | At or beyond the sum of the baseline and ramp |
 
 ### Initiative for one partner
 
 GAIA supplies the count of accepted observations for the current relationship.
-The helper returns 1.0 initially, 0.5 at the baseline and 0.0 after graduation.
+The helper returns the fraction of the configured window remaining, from 1.0
+initially to 0.0 after graduation. With the defaults, 50 observations give 0.5.
 An invalid or missing count leaves uncertainty at 1.0. Repeated reads have no
 effect. Self uses this signal to decide when clarification is useful.
 
@@ -123,7 +147,7 @@ Legion::Extensions::Coldstart::Runners::Ingest.preview_ingest(
 
 Trace types are assigned from section headings: "Hard Rules"/"firmware" sections become `:firmware` traces (never decay), gotcha sections become `:procedural`, architecture sections become `:semantic`.
 
-After ingestion, traces from the same markdown section are co-activated to seed Hebbian associative links. During the imprint window, ingested traces automatically receive the 3x reinforcement multiplier.
+After ingestion, traces from the same markdown section are co-activated to seed Hebbian associative links. The ingest runner passes the active imprint flag to the memory extension, which applies its own reinforcement rules.
 
 ## Development
 

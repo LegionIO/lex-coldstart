@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.7] - 2026-12-19
+### Changed
+- Configure the observation baseline, ramp length, peak multiplier and elapsed-time warning under `extensions.coldstart`. Defaults preserve the 100-observation window and 3× peak.
+- Derive calibration and progress from stored observations under the current policy. Initiative uncertainty uses only the accepted observations supplied for the relationship.
+- Remove the unused self-play iteration placeholder. The imprint helper creates no observations.
+
 ## [0.1.6] - 2026-12-18
 ### Added
 - `Legion::Extensions::Coldstart::Helpers::Imprint.initiative_uncertainty` measures the remaining imprint window from one relationship's accepted observations. It never advances shared bootstrap state.

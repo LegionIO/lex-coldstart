@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/coldstart/version'
+require 'legion/extensions/coldstart/settings'
 require 'legion/extensions/coldstart/helpers/imprint'
 require 'legion/extensions/coldstart/helpers/bootstrap'
 require 'legion/extensions/coldstart/helpers/claude_parser'
