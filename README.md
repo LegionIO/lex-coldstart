@@ -4,23 +4,22 @@ Imprint window and bootstrap calibration for brain-modeled agentic AI. Manages t
 
 ## Overview
 
-`lex-coldstart` implements the agent's bootstrap sequence. When an agent is first instantiated, it enters an imprint window (7 days by default) during which memory consolidation is tripled and consent is held at the conservative `:consult` tier. After the imprint window, the agent transitions to continuous learning.
+`lex-coldstart` tracks the beginning of an agent's learning period. The first 50 observations use a 3× learning multiplier. It then falls to 1× over 50 more observations. The window depends on observed interactions. Consent and action permissions remain with the host.
 
 ## Learning Phases
 
 | Phase | Description |
 |-------|-------------|
 | `firmware` | Hardcoded values loaded before any observations |
-| `imprint_window` | First 7 days — accelerated learning (3x multiplier) |
+| `imprint_window` | First 100 observations with a gradual return to ordinary learning |
 | `continuous_learning` | Post-imprint — normal operation |
 
 ## Key Parameters
 
 | Parameter | Value | Description |
 |-----------|-------|-------------|
-| Imprint duration | 7 days | Length of the imprint window |
-| Imprint multiplier | 3.0x | Memory consolidation boost during imprint |
-| Consent tier during imprint | `:consult` | Conservative — always ask before acting |
+| Imprint duration | 100 observations | Length of the imprint window |
+| Imprint multiplier | 3.0× to 1.0× | Learning boost during imprint |
 | Entropy baseline | 50 observations | Minimum before entropy is meaningful |
 | Self-play iterations | 100 | Bootstrap trace generation count |
 
@@ -36,38 +35,41 @@ gem 'lex-coldstart'
 
 ### Starting the Imprint
 
+Inside a running LegionIO host, the client uses the shared bootstrap.
+
 ```ruby
-require 'legion/extensions/coldstart'
+require 'legion/extensions/coldstart/client'
+client = Legion::Extensions::Coldstart::Client.new
 
 # Load firmware and begin imprint window
-result = Legion::Extensions::Coldstart::Runners::Coldstart.begin_imprint
-# => { started: true, imprint_duration: 604800,
-#      multiplier: 3.0, consent_tier: :consult }
+result = client.begin_imprint
+# => { started: true, imprint_active: true, multiplier: 3.0,
+#      observation_count: 0, calibration_state: :imprinting }
 ```
 
 ### Recording Observations
 
 ```ruby
 # Record that an observation occurred (increments counter toward entropy baseline)
-Legion::Extensions::Coldstart::Runners::Coldstart.record_observation
-# => { observation_count: 1, calibration_state: :imprinting, current_layer: :imprint_window }
+client.record_observation
+# => { observation_count: 1, calibration_state: :imprinting, current_layer: :imprint_window, current_multiplier: 3.0 }
 ```
 
 ### Checking Status
 
 ```ruby
 # Is the imprint window still active?
-Legion::Extensions::Coldstart::Runners::Coldstart.imprint_active?
+client.imprint_active?
 # => { active: true }
 
 # Get the current learning multiplier
-Legion::Extensions::Coldstart::Runners::Coldstart.current_multiplier
+client.current_multiplier
 # => { multiplier: 3.0, imprint_active: true }
 
 # Full progress report
-Legion::Extensions::Coldstart::Runners::Coldstart.coldstart_progress
+client.coldstart_progress
 # => { firmware_loaded: true, imprint_active: true,
-#      imprint_progress: 0.14, observation_count: 7,
+#      imprint_progress: 0.01, observation_count: 1, current_multiplier: 3.0,
 #      calibration_state: :imprinting, current_layer: :imprint_window }
 ```
 
@@ -76,9 +78,24 @@ Legion::Extensions::Coldstart::Runners::Coldstart.coldstart_progress
 | State | Condition |
 |-------|-----------|
 | `:not_started` | Before `begin_imprint` |
-| `:imprinting` | During imprint window |
-| `:baseline_established` | >= 50 observations, imprint still active |
-| `:calibrated` | >= 50 observations, imprint window expired |
+| `:imprinting` | Fewer than 50 observations after imprint begins |
+| `:consolidating` | 50 through 99 observations after imprint begins |
+| `:calibrated` | 100 or more observations after imprint begins |
+
+### Initiative for one partner
+
+GAIA supplies the count of accepted observations for the current relationship.
+The helper returns 1.0 initially, 0.5 at the baseline and 0.0 after graduation.
+An invalid or missing count leaves uncertainty at 1.0. Repeated reads have no
+effect. Self uses this signal to decide when clarification is useful.
+
+```ruby
+require 'legion/extensions/coldstart/helpers/imprint'
+
+Legion::Extensions::Coldstart::Helpers::Imprint.initiative_uncertainty(
+  imprint: { observations_count: 75 }
+) # => 0.25
+```
 
 ## Claude Context Ingestion
 

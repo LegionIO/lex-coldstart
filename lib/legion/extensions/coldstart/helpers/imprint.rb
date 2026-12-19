@@ -26,12 +26,27 @@ module Legion
             observation_count < (IMPRINT_ENTROPY_BASELINE + IMPRINT_RAMP_LENGTH)
           end
 
-          def imprint_progress(started_at:, observation_count:)
+          def imprint_progress(started_at:, observation_count:, **)
             return 1.0 unless started_at
 
-            total = IMPRINT_ENTROPY_BASELINE + IMPRINT_RAMP_LENGTH
-            [observation_count.to_f / total, 1.0].min
+            observation_progress(count: observation_count.to_f)
           end
+
+          # Only the caller's relationship-specific, accepted observations count.
+          # Wall time, idle ticks and the shared bootstrap cannot supply evidence.
+          def initiative_uncertainty(imprint:, **)
+            count = imprint[:observations_count] if imprint.is_a?(Hash)
+            return 1.0 unless count.is_a?(Integer) && count >= 0
+
+            1.0 - observation_progress(count: count)
+          end
+
+          def observation_progress(count:, **)
+            total = Legion::Extensions::Coldstart::Helpers::Imprint::IMPRINT_ENTROPY_BASELINE +
+                    Legion::Extensions::Coldstart::Helpers::Imprint::IMPRINT_RAMP_LENGTH
+            count.clamp(0, total).fdiv(total)
+          end
+          private_class_method :observation_progress
 
           def current_multiplier(started_at:, observation_count:)
             return 1.0 unless started_at
