@@ -14,6 +14,12 @@ RSpec.describe Legion::Extensions::Coldstart::Runners::Coldstart do
       expect(result[:multiplier]).to eq(3.0)
     end
 
+    it 'retains observations when beginning the same window again' do
+      client.begin_imprint
+      client.record_observation
+      expect(client.begin_imprint).to include(success: true, observation_count: 1)
+    end
+
     it 'supports force restart' do
       client.begin_imprint
       5.times { client.record_observation }
@@ -28,6 +34,13 @@ RSpec.describe Legion::Extensions::Coldstart::Runners::Coldstart do
       client.begin_imprint
       result = client.record_observation
       expect(result[:observation_count]).to eq(1)
+    end
+
+    it 'returns the unique count assigned to each concurrent observation' do
+      client.begin_imprint
+      results = Array.new(8) { Thread.new { client.record_observation } }.map(&:value)
+      expect(results.map { |result| result[:observation_count] }).to match_array(1..8)
+      expect(results).to all(include(success: true))
     end
 
     it 'transitions calibration state to consolidating at baseline threshold' do

@@ -74,6 +74,7 @@ module Legion
                   confidence:          trace_type == :firmware ? 1.0 : 0.7,
                   emotional_valence:   trace_type == :firmware ? 0.0 : section_valence[:valence],
                   emotional_intensity: section_valence[:intensity],
+                  heading_slug:        section[:heading_slug],
                   source_file:         file_path
                 }
               end

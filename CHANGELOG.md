@@ -3,7 +3,10 @@
 ## [0.1.7] - 2026-12-19
 ### Changed
 - Configure the observation baseline, ramp length, peak multiplier and elapsed-time warning under `extensions.coldstart`. Defaults preserve the 100-observation window and 3× peak.
-- Derive calibration and progress from stored observations under the current policy. Initiative uncertainty uses only the accepted observations supplied for the relationship.
+- Derive calibration and progress from stored observations under the current settings. Initiative uncertainty uses only the accepted observations supplied for the relationship.
+- Register Coldstart defaults before standalone use and preserve partial overrides across settings reloads.
+- Save the shared bootstrap through the local model in Legion Data 1.11.12. Return each observation's own count, including under concurrent calls, and propagate write failures before updating in-memory state.
+- Use the same imprint window for ingestion and the client. Report runner success explicitly and only link accepted traces from the same document section.
 - Remove the unused self-play iteration placeholder. The imprint helper creates no observations.
 
 ## [0.1.6] - 2026-12-18

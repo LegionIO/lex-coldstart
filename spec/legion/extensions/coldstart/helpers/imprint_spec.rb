@@ -15,17 +15,12 @@ RSpec.describe Legion::Extensions::Coldstart::Helpers::Imprint do
     expect(described_class.initiative_uncertainty(imprint: { observations_count: '42' })).to eq(1.0)
   end
 
-  context 'with a deployment policy' do
-    let(:configured) { Legion::Settings[:extensions][:coldstart] }
+  context 'with deployment settings' do
+    let(:configured) { {} }
     let(:started) { Time.utc(2026, 1, 1) }
 
     around do |example|
-      previous = Legion::Settings.loader
-      Legion::Settings.loader = Legion::Settings::Loader.new
-      Legion::Settings[:extensions][:coldstart] = {}
-      example.run
-    ensure
-      Legion::Settings.loader = previous
+      Legion::Settings.with_overlay(extensions: { coldstart: configured }) { example.run }
     end
 
     it 'uses the same configured window for bootstrap progress and accepted partner observations' do
@@ -46,6 +41,7 @@ RSpec.describe Legion::Extensions::Coldstart::Helpers::Imprint do
       expect(described_class.initiative_uncertainty(imprint: payload, imprint_ramp_length: 1)).to eq(0.75)
       expect(described_class.current_multiplier(started_at: started, observation_count: 50)).to eq(3.0)
       expect(configured).to eq(imprint_ramp_length: 150)
+      expect(Legion::Settings[:extensions][:coldstart]).to eq(Legion::Extensions::Coldstart.default_settings.merge(configured))
       expect(described_class.initiative_uncertainty(imprint: { observations_count: '200' })).to eq(1.0)
     end
 
@@ -65,6 +61,18 @@ RSpec.describe Legion::Extensions::Coldstart::Helpers::Imprint do
       expect(described_class.window(started_at: nil, observation_count: 10)).to include(
         calibration_state: :not_started, current_layer: :continuous_learning, imprint_active: false, imprint_progress: 1.0
       )
+    end
+
+    it 'reads the extension settings once per progress report' do
+      expect(described_class).to receive(:settings).once.and_call_original
+      expect(described_class.window(started_at: started, observation_count: 50)).to include(
+        calibration_state: :consolidating, current_multiplier: 3.0, imprint_progress: 0.5
+      )
+    end
+
+    it 'does not hide missing defaults behind a second configuration merge' do
+      allow(described_class).to receive(:settings).and_return({ imprint_entropy_baseline: 2 })
+      expect { described_class.window(started_at: started, observation_count: 0) }.to raise_error(ArgumentError, /imprint_ramp_length/)
     end
 
     it 'rejects malformed, nonfinite and contradictory settings before computing confidence' do

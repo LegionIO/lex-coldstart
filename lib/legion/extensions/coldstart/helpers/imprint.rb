@@ -28,8 +28,9 @@ module Legion
             count = imprint.fetch(:observations_count, nil) if imprint.is_a?(Hash)
             return 1.0 unless count.is_a?(Integer) && count >= 0
 
-            policy = Legion::Extensions::Coldstart::Settings.imprint(configured: settings)
-            total = policy[:window_length]
+            current = settings
+            validate!(current)
+            total = current[:imprint_entropy_baseline] + current[:imprint_ramp_length]
             1.0 - count.clamp(0, total).fdiv(total)
           end
 
@@ -41,35 +42,66 @@ module Legion
             window(started_at: started_at, observation_count: observation_count)[:current_layer]
           end
 
-          # A progress report uses a single policy, even when settings change
-          # between observations. Only the legacy bootstrap accepts numeric text.
+          # Keep one settings snapshot for the report, even across a reload.
+          # Only the legacy bootstrap accepts numeric text.
           def window(started_at:, observation_count:, **)
-            policy = Legion::Extensions::Coldstart::Settings.imprint(configured: settings)
-            total = policy[:window_length]
+            current = settings
+            validate!(current)
+            baseline = current[:imprint_entropy_baseline]
+            ramp = current[:imprint_ramp_length]
+            total = baseline + ramp
             count = started_at ? observation_count.to_f.clamp(0, total) : total
-            remaining = (total - count).fdiv(policy[:imprint_ramp_length]).clamp(0.0, 1.0)
+            remaining = (total - count).fdiv(ramp).clamp(0.0, 1.0)
             {
               imprint_active:     count < total,
               imprint_progress:   count.fdiv(total),
-              current_multiplier: 1.0 + (remaining * (policy[:imprint_max_multiplier] - 1.0)),
+              current_multiplier: 1.0 + (remaining * (current[:imprint_max_multiplier] - 1.0)),
               current_layer:      count < total ? :imprint_window : :continuous_learning,
-              calibration_state:  calibration(started_at: started_at, count: count, policy: policy)
+              calibration_state:  calibration(started_at: started_at, count: count, baseline: baseline, total: total)
             }
-          end
-
-          def calibration(started_at:, count:, policy:, **)
-            return :not_started unless started_at
-            return :imprinting if count < policy[:imprint_entropy_baseline]
-
-            count < policy[:window_length] ? :consolidating : :calibrated
           end
 
           def safety_bound_exceeded?(started_at:, **)
             return false unless started_at
 
-            policy = Legion::Extensions::Coldstart::Settings.imprint(configured: settings)
-            (Time.now.utc - started_at) > policy[:imprint_safety_bound_seconds]
+            current = settings
+            validate!(current)
+            (Time.now.utc - started_at) > current[:imprint_safety_bound_seconds]
           end
+
+          def calibration(started_at:, count:, baseline:, total:)
+            return :not_started unless started_at
+            return :imprinting if count < baseline
+
+            count < total ? :consolidating : :calibrated
+          end
+          private_class_method :calibration
+
+          def validate!(current)
+            raise ArgumentError, 'extensions.coldstart must be a hash' unless current.is_a?(Hash)
+
+            %i[imprint_entropy_baseline imprint_ramp_length].each do |key|
+              value = current[key]
+              raise ArgumentError, "extensions.coldstart.#{key} must be a positive integer" unless value.is_a?(Integer) && value.positive?
+            end
+
+            total = current[:imprint_entropy_baseline] + current[:imprint_ramp_length]
+            raise ArgumentError, 'imprint window exceeds exact observation precision' if total > (1 << Float::MANT_DIG)
+
+            peak = current[:imprint_max_multiplier]
+            raise ArgumentError, 'extensions.coldstart.imprint_max_multiplier must be finite and at least 1' unless finite?(peak) && peak >= 1
+
+            seconds = current[:imprint_safety_bound_seconds]
+            return if finite?(seconds) && seconds.positive?
+
+            raise ArgumentError, 'extensions.coldstart.imprint_safety_bound_seconds must be finite and positive'
+          end
+          private_class_method :validate!
+
+          def finite?(value)
+            (value.is_a?(Integer) || value.is_a?(Float)) && value.to_f.finite?
+          end
+          private_class_method :finite?
         end
       end
     end
