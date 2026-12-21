@@ -10,8 +10,13 @@ RSpec.describe Legion::Extensions::Coldstart::Client do
     script = <<~RUBY
       require 'legion/settings'
       path = ARGV.fetch(0)
-      File.write(path, Legion::JSON.dump({ extensions: { coldstart: { imprint_ramp_length: 30 }, sibling: { enabled: false } } }))
+      initial = { imprint_ramp_length: 30, ingest: { default_trace_type: 'procedural', sections: { gotchas: { valence: 0 } } } }
+      File.write(path, Legion::JSON.dump({ extensions: { coldstart: initial, sibling: { enabled: false } } }))
       Legion::Settings.load(config_file: path, force: true)
+      require 'legion/extensions/coldstart/helpers/claude_parser'
+      parser = Legion::Extensions::Coldstart::Helpers::ClaudeParser
+      abort unless parser.classify_section('Other notes') == :procedural
+      abort unless parser.classify_valence('Gotchas') == { valence: 0, intensity: 0.5 }
       require 'legion/extensions/coldstart/client'
 
       abort if Legion::Data::Local.connected?
@@ -23,6 +28,8 @@ RSpec.describe Legion::Extensions::Coldstart::Client do
       abort unless client.coldstart_progress[:imprint_progress] == 1.0 / 80
       File.write(path, Legion::JSON.dump({ extensions: { coldstart: { imprint_entropy_baseline: 10 }, sibling: { enabled: false } } }))
       Legion::Settings.reload!
+      abort unless parser.classify_section('Other notes') == :semantic
+      abort unless parser.classify_valence('Gotchas') == { valence: -0.4, intensity: 0.5 }
       abort unless client.coldstart_progress[:imprint_progress] == 1.0 / 60
       abort unless Legion::Settings[:extensions][:sibling] == { enabled: false }
     RUBY

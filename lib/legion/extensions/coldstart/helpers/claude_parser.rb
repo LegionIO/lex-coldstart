@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/coldstart/helpers/imprint'
+
 module Legion
   module Extensions
     module Coldstart
@@ -33,16 +35,12 @@ module Legion
             /\btransport|rabbitmq|amqp/i             => :semantic
           }.freeze
 
-          DEFAULT_TRACE_TYPE = :semantic
-
-          SECTION_VALENCE_MAP = {
-            /\bgotcha|caveat|pitfall|known issue|error|stub|todo\b/i => { valence: -0.4, intensity: 0.5 },
-            /\bhard rules?\b/i                                       => { valence: 0.0,  intensity: 0.8 },
-            /\barchitecture\b|design|key concepts?\b/i               => { valence: 0.3,  intensity: 0.4 },
-            /\bdependenc|integration|requirements?\b/i               => { valence: 0.1, intensity: 0.3 }
+          SECTION_CATEGORIES = {
+            /\bgotcha|caveat|pitfall|known issue|error|stub|todo\b/i => :gotchas,
+            /\bhard rules?\b/i                                       => :hard_rules,
+            /\barchitecture\b|design|key concepts?\b/i               => :architecture,
+            /\bdependenc|integration|requirements?\b/i               => :dependencies
           }.freeze
-
-          DEFAULT_VALENCE = { valence: 0.1, intensity: 0.3 }.freeze
 
           # Parse a markdown file into an array of trace candidates.
           # Each candidate is a Hash ready for lex-memory's store_trace.
@@ -56,22 +54,27 @@ module Legion
             source_name = File.basename(file_path)
             dir_context = extract_dir_context(file_path)
 
+            ingest = Legion::Extensions::Coldstart.settings[:ingest]
+            raise ArgumentError, 'extensions.coldstart.ingest must be a hash' unless ingest.is_a?(Hash)
+
+            confidence = ingest[:confidence]
+            validate_score!(name: :confidence, value: confidence, range: 0..1)
             traces = []
             sections.each do |section|
-              trace_type = classify_section(section[:heading])
+              trace_type = trace_type_for(heading: section[:heading], default_type: ingest[:default_trace_type])
+              section_valence = weights_for(heading: section[:heading], sections: ingest[:sections])
               base_tags = [file_type.to_s, source_name, dir_context].compact
               base_tags << section[:heading_slug] if section[:heading_slug]
 
               items = extract_items(section[:body])
               items.each do |item|
                 inline_tags = extract_inline_tags(item)
-                section_valence = classify_valence(section[:heading])
                 traces << {
                   trace_type:          trace_type,
                   content_payload:     item.strip,
                   domain_tags:         (base_tags + inline_tags).uniq,
                   origin:              file_type == :memory ? :firmware : :direct_experience,
-                  confidence:          trace_type == :firmware ? 1.0 : 0.7,
+                  confidence:          trace_type == :firmware ? 1.0 : confidence,
                   emotional_valence:   trace_type == :firmware ? 0.0 : section_valence[:valence],
                   emotional_intensity: section_valence[:intensity],
                   heading_slug:        section[:heading_slug],
@@ -186,21 +189,48 @@ module Legion
                 .uniq
           end
 
-          # Classify a section heading into a trace type.
           def classify_section(heading)
+            trace_type_for(heading: heading, default_type: Legion::Extensions::Coldstart.settings[:ingest][:default_trace_type])
+          end
+
+          def classify_valence(heading)
+            weights_for(heading: heading, sections: Legion::Extensions::Coldstart.settings[:ingest][:sections])
+          end
+
+          def trace_type_for(heading:, default_type:)
             SECTION_TYPE_MAP.each do |pattern, type|
               return type if heading.match?(pattern)
             end
-            DEFAULT_TRACE_TYPE
-          end
 
-          # Classify a section heading into an emotional valence hash.
-          def classify_valence(heading)
-            SECTION_VALENCE_MAP.each do |pattern, vals|
-              return vals if heading.match?(pattern)
-            end
-            DEFAULT_VALENCE
+            allowed = Legion::Extensions::Coldstart::Helpers::Imprint::BOOTSTRAP_TRACE_TYPES
+            selected = allowed.find { |type| default_type == type || default_type == type.to_s }
+            return selected if selected
+
+            raise ArgumentError, "extensions.coldstart.ingest.default_trace_type must be one of #{allowed.join(', ')}"
           end
+          private_class_method :trace_type_for
+
+          def weights_for(heading:, sections:)
+            raise ArgumentError, 'extensions.coldstart.ingest.sections must be a hash' unless sections.is_a?(Hash)
+
+            match = SECTION_CATEGORIES.find { |pattern, _| heading.match?(pattern) }
+            category = match ? match.last : :default
+            weights = sections[category]
+            raise ArgumentError, "extensions.coldstart.ingest.sections.#{category} must be a hash" unless weights.is_a?(Hash)
+
+            valence = category == :hard_rules ? 0.0 : weights[:valence]
+            validate_score!(name: "sections.#{category}.valence", value: valence, range: -1..1)
+            validate_score!(name: "sections.#{category}.intensity", value: weights[:intensity], range: 0..1)
+            { valence: valence, intensity: weights[:intensity] }
+          end
+          private_class_method :weights_for
+
+          def validate_score!(name:, value:, range:)
+            return if (value.is_a?(Integer) || value.is_a?(Float)) && range.cover?(value)
+
+            raise ArgumentError, "extensions.coldstart.ingest.#{name} must be a number in #{range}"
+          end
+          private_class_method :validate_score!
 
           # Extract directory context for domain tagging (e.g., "lex-coldstart", "LegionIO").
           def extract_dir_context(file_path)

@@ -7,6 +7,7 @@
 - Register Coldstart defaults before standalone use and preserve partial overrides across settings reloads.
 - Save the shared bootstrap through the local model in Legion Data 1.11.12. Return each observation's own count, including under concurrent calls, and propagate write failures before updating in-memory state.
 - Use the same imprint window for ingestion and the client. Report runner success explicitly and only link accepted traces from the same document section.
+- Configure the fallback trace type, confidence, section weights and link limit under `extensions.coldstart.ingest`. Firmware keeps full confidence and neutral valence.
 - Remove the unused self-play iteration placeholder. The imprint helper creates no observations.
 
 ## [0.1.6] - 2026-12-18

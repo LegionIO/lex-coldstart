@@ -153,9 +153,48 @@ Legion::Extensions::Coldstart::Runners::Ingest.ingest_directory(
 The parser assigns trace types from headings. Hard Rules produce firmware traces,
 gotchas produce procedural traces, and architecture notes produce semantic traces.
 The runner passes the shared imprint flag to Memory without recording an
-observation. Memory applies its own reinforcement rules. The runner links up to
-ten accepted traces per file and section. If Memory rejects a write, the result
+observation. Memory applies its own reinforcement rules. If Memory rejects a write, the result
 reports `success: false` and counts only the traces Memory accepted.
+
+### Ingestion settings
+
+Use `extensions.coldstart.ingest` to adjust future imports and previews.
+Unrecognized headings use `default_trace_type`, which defaults to `semantic`
+and also accepts `procedural` or `identity`. Only Hard Rules can create firmware
+traces. Their confidence stays at 1.0 and their valence stays neutral.
+
+`confidence` defaults to 0.7 for other traces. Confidence and intensity range
+from 0 to 1. Valence ranges from −1 to 1. Each field can be set independently.
+
+| Key under `ingest.sections` | Valence | Intensity |
+|---|---:|---:|
+| `default` | 0.1 | 0.3 |
+| `gotchas` | −0.4 | 0.5 |
+| `architecture` | 0.3 | 0.4 |
+| `dependencies` | 0.1 | 0.3 |
+| `hard_rules` | 0.0 (fixed) | 0.8 |
+
+`coactivation_limit` selects how many accepted traces to link within each file
+and section. The default and maximum are 10, bounding the work to 45 pairs.
+Set it to 0 to store traces without linking them. Use `store_traces: false`
+on the runner to skip storage for a single call.
+
+This example sets general confidence to 0.6, disables linking and changes only
+the intensity of architecture notes.
+
+```json
+{
+  "extensions": {
+    "coldstart": {
+      "ingest": {
+        "confidence": 0.6,
+        "coactivation_limit": 0,
+        "sections": { "architecture": { "intensity": 0.9 } }
+      }
+    }
+  }
+}
+```
 
 ## Development
 

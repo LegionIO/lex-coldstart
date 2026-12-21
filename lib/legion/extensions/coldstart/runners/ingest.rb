@@ -92,6 +92,12 @@ module Legion
             # Trace storage is an optional extension. Parsing also works without it.
             return { success: true, traces: [] } unless store_traces && defined?(Legion::Extensions::Agentic::Memory::Trace::Client)
 
+            limit = Legion::Extensions::Coldstart.settings[:ingest][:coactivation_limit]
+            maximum = Legion::Extensions::Coldstart::MAX_LINKED_TRACES_PER_SECTION
+            unless limit.is_a?(Integer) && limit.between?(0, maximum)
+              raise ArgumentError, "extensions.coldstart.ingest.coactivation_limit must be an integer in 0..#{maximum}"
+            end
+
             imprint = Legion::Extensions::Coldstart::Helpers::Bootstrap.instance.imprint_active?
             store = Legion::Extensions::Agentic::Memory::Trace.shared_store
             client = Legion::Extensions::Agentic::Memory::Trace::Client.new(store: store)
@@ -112,21 +118,20 @@ module Legion
               nil
             end
 
-            coactivate_section_traces(stored: stored, store: store)
+            coactivate_section_traces(stored: stored, store: store, limit: limit)
             store.flush
             log.info "[coldstart:ingest] stored #{stored.size} traces (imprint_active=#{imprint})"
             { success: stored.size == candidates.size, traces: stored.map(&:last) }
           end
 
-          def coactivate_section_traces(stored:, store:)
-            return if stored.size < 2
+          def coactivate_section_traces(stored:, store:, limit:)
+            return if limit < 2 || stored.size < 2
 
             groups = stored.group_by { |candidate, _| [candidate[:source_file], candidate[:heading_slug]] }
 
             coactivations = 0
             groups.each_value do |entries|
-              # At most 45 pairs per document section.
-              entries.first(10).map { |_, trace| trace[:trace_id] }.combination(2).each do |id_a, id_b|
+              entries.first(limit).map { |_, trace| trace[:trace_id] }.combination(2).each do |id_a, id_b|
                 store.record_coactivation(id_a, id_b)
                 coactivations += 1
               end

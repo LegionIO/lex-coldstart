@@ -100,6 +100,42 @@ RSpec.describe Legion::Extensions::Coldstart::Runners::Ingest do
       end
     end
 
+    it 'passes the configured weights to Memory and limits links without dropping traces' do
+      writes = []
+      allow(trace_client).to receive(:store_trace) do |**fields|
+        writes << fields
+        { trace_id: writes.size }
+      end
+      ingest = { confidence: 0.0, coactivation_limit: 2, sections: { architecture: { intensity: 0.9 } } }
+      Legion::Settings.with_overlay(extensions: { coldstart: { ingest: ingest } }) do
+        result = runner.ingest_file(file_path: memory_path, confidence: 1.0, coactivation_limit: 10)
+        expect(result).to include(success: true, traces_stored: result[:traces_parsed])
+        expect(writes[3]).to include(type: :semantic, confidence: 0.0, emotional_valence: 0.3, emotional_intensity: 0.9)
+        expect(store).to have_received(:record_coactivation).with(4, 5)
+        expect(store).not_to have_received(:record_coactivation).with(4, 6)
+      end
+    end
+
+    it 'respects zero as a link opt-out and false as a storage opt-out' do
+      allow(trace_client).to receive(:store_trace).and_return({ trace_id: 1 })
+      expect(store).not_to receive(:record_coactivation)
+      Legion::Settings.with_overlay(extensions: { coldstart: { ingest: { coactivation_limit: 0 } } }) do
+        result = runner.ingest_file(file_path: memory_path)
+        expect(result[:traces_stored]).to be_positive
+        expect(runner.ingest_file(file_path: memory_path, store_traces: false)).to include(traces_stored: 0)
+        expect(trace_client).to have_received(:store_trace).exactly(result[:traces_stored]).times
+      end
+    end
+
+    it 'rejects invalid link limits before writing to Memory' do
+      expect(trace_client).not_to receive(:store_trace)
+      [-1, 1.5, 11, nil].each do |limit|
+        Legion::Settings.with_overlay(extensions: { coldstart: { ingest: { coactivation_limit: limit } } }) do
+          expect { runner.ingest_file(file_path: memory_path) }.to raise_error(ArgumentError, /coactivation_limit/)
+        end
+      end
+    end
+
     it 'excludes rejected writes from the stored count and trace associations' do
       allow(trace_client).to receive(:store_trace).and_return({ success: false, stored: false })
       expect(store).not_to receive(:record_coactivation)
