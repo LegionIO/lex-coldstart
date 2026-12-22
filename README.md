@@ -18,7 +18,9 @@ The host installs a local verifier with
 run the host’s live containment, human authorization and privacy checks and
 return the results under `:containment`, `:authority` and `:privacy`. Install
 the verifier during agent startup, refresh it after extension discovery and
-detach it with `verify_with { nil }` at shutdown. Only three explicit `true`
+detach it with `verify_with { nil }` at shutdown. Reinstall it after each
+local database reconnect, including when reopening the same file. Each
+registration is valid only for its own live connection. Only three explicit `true`
 results establish readiness. A previous success in SQLite cannot replace them.
 
 The host’s `Once` actor runs `Runners::Coldstart.begin_imprint` through the

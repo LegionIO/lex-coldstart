@@ -4,13 +4,14 @@ require 'spec_helper'
 require 'legion/extensions/coldstart/client'
 require 'tmpdir'
 require 'digest/sha2'
+require 'timeout'
 
 RSpec.describe 'lex-coldstart local persistence' do
   around do |example|
     Dir.mktmpdir do |directory|
-      Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { { containment: true, authority: true, privacy: true } }
       @database_path = File.join(directory, 'coldstart.sqlite3')
       Legion::Data::Local.setup(database: @database_path)
+      verify_installation
       require 'legion/extensions/coldstart/local_models/bootstrap_state'
       example.run
     ensure
@@ -18,6 +19,10 @@ RSpec.describe 'lex-coldstart local persistence' do
       Legion::Extensions::Coldstart::Helpers::Bootstrap.reset!
       Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { nil }
     end
+  end
+
+  def verify_installation
+    Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { { containment: true, authority: true, privacy: true } }
   end
 
   def fresh_bootstrap
@@ -49,6 +54,7 @@ RSpec.describe 'lex-coldstart local persistence' do
       expect(bootstrap.accept_observation(event_id: event)).to eq(success: true, recorded: false, observation_count: 1)
       Legion::Data::Local.shutdown
       Legion::Data::Local.setup(database: @database_path)
+      verify_installation
       restored = fresh_bootstrap
       expect(restored.begin_imprint).to include(observation_count: 1, calibration_state: :imprinting)
       expect(restored.started_at).to eq(started)
@@ -143,6 +149,32 @@ RSpec.describe 'lex-coldstart local persistence' do
   end
 
   describe 'save and load round-trip' do
+    it 'rolls back activation if the owner changes during a transaction and allows the new owner to start' do
+      client = Legion::Extensions::Coldstart::Client.new
+      changing = Queue.new
+      resume = Queue.new
+      state = fresh_bootstrap
+      allow(state).to receive(:save).and_wrap_original do |write, proposed|
+        written = write.call(proposed)
+        changing << true
+        resume.pop
+        written
+      end
+      worker = Thread.new { client.begin_imprint }
+      Timeout.timeout(5) do
+        changing.pop
+        Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { nil }
+        resume << true
+        expect(worker.value).to include(success: false, started: false, firmware_loaded: false)
+      end
+      expect(Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: Legion::Data::Local.connection).all).to be_empty
+      verify_installation
+      expect(fresh_bootstrap.begin_imprint).to include(started: true, firmware_loaded: true)
+    ensure
+      resume << true
+      worker&.join(5)
+    end
+
     it 'keeps distinct local databases separate when a client survives a reconnect' do
       fresh_bootstrap
       client = Legion::Extensions::Coldstart::Client.new
@@ -151,10 +183,16 @@ RSpec.describe 'lex-coldstart local persistence' do
       Legion::Data::Local.shutdown
       Legion::Data::Local.setup(database: File.join(File.dirname(@database_path), 'another.sqlite3'))
       expect(client.coldstart_progress).to include(observation_count: 0, current_layer: :firmware)
+      expect(client.begin_imprint).to include(success: false, reason: :firmware_unavailable)
+      expect(Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: Legion::Data::Local.connection).all).to be_empty
+      verify_installation
       client.begin_imprint
       2.times { client.record_observation }
+      expect(client.coldstart_progress).to include(observation_count: 2, firmware_loaded: true)
       Legion::Data::Local.shutdown
       Legion::Data::Local.setup(database: @database_path)
+      expect(client.coldstart_progress).to include(firmware_loaded: false, observation_count: 1, current_layer: :firmware)
+      verify_installation
       expect(client.coldstart_progress).to include(observation_count: 1, current_layer: :imprint_window)
     end
 
@@ -198,6 +236,7 @@ RSpec.describe 'lex-coldstart local persistence' do
       row = Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: Legion::Data::Local.connection).first
       Legion::Data::Local.shutdown
       Legion::Data::Local.setup(database: @database_path)
+      verify_installation
       configuration[:imprint_entropy_baseline] = 4
       restored = fresh_bootstrap
       expect(restored.progress).to include(calibration_state: :imprinting, current_multiplier: 2.0, imprint_progress: 0.5,

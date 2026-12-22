@@ -46,17 +46,26 @@ module Legion
             def verify_with(**, &verifier)
               raise ArgumentError, 'a local policy verifier is required' unless verifier
 
-              @instance_lock.synchronize { @verifier = verifier }
+              @instance_lock.synchronize do
+                @verified_connection = local_data_connection
+                @verification = Object.new.freeze
+                @verifier = verifier
+              end
               nil
             end
 
-            def firmware_checks(**)
-              return UNVERIFIED unless Legion::Extensions::Coldstart.settings[:enabled].equal?(true)
+            # The proof belongs to this connection and registration only.
+            # Never hold the lifecycle lock while running a policy or doing I/O.
+            def verification(**)
+              @instance_lock.synchronize { @verification if @verified_connection.equal?(local_data_connection) }
+            end
 
-              verifier = @instance_lock.synchronize { @verifier }
+            def firmware_checks(revision: verification, **)
+              return UNVERIFIED unless revision && Legion::Extensions::Coldstart.settings[:enabled].equal?(true)
+
+              verifier = @instance_lock.synchronize { @verifier if revision.equal?(@verification) && @verified_connection.equal?(local_data_connection) }
               results = verifier&.call
-              current = @instance_lock.synchronize { @verifier.equal?(verifier) }
-              return UNVERIFIED unless current && results.is_a?(Hash)
+              return UNVERIFIED unless revision.equal?(verification) && results.is_a?(Hash)
 
               CHECKS.to_h { |key| [key, results.fetch(key, nil).equal?(true)] }.freeze
             rescue Sequel::Error, SystemCallError, IOError => e
@@ -72,25 +81,16 @@ module Legion
           end
 
           def begin_imprint(force: false, **)
-            checks = self.class.firmware_checks
-            return unavailable(checks, :disabled) unless settings[:enabled].equal?(true)
-            return unavailable(checks, :firmware_unavailable) unless checks.values.all?
-
-            state = change do |current|
+            verified_change do |current|
               next current if current[:started_at] && current[:firmware_loaded] && !force
 
               current.merge(started_at: force ? Time.now.utc : current[:started_at] || Time.now.utc,
                             observation_count: force ? 0 : current[:observation_count], firmware_loaded: true)
             end
-            snapshot(state, checks)
           end
 
           def load_firmware(**)
-            checks = self.class.firmware_checks
-            return unavailable(checks, :disabled) unless settings[:enabled].equal?(true)
-            return unavailable(checks, :firmware_unavailable) unless checks.values.all?
-
-            snapshot(change { |current| current.merge(firmware_loaded: true) }, checks)
+            verified_change { |current| current.merge(firmware_loaded: true) }
           end
 
           # The owner calls this inside the same local transaction that
@@ -117,14 +117,12 @@ module Legion
 
           # Explicit local clients may still record a manual observation.
           def record_observation(**)
-            checks = self.class.firmware_checks
-            state = change do |current|
-              next current unless current[:started_at] && ready?(current, checks)
+            report = verified_change do |current|
+              next current unless current[:started_at] && current[:firmware_loaded]
 
               current.merge(observation_count: current[:observation_count] + 1)
             end
-            report = snapshot(state, checks)
-            report[:reason] = :imprint_unavailable unless report[:started] && report[:firmware_loaded]
+            report[:reason] ||= :imprint_unavailable unless report[:started] && report[:firmware_loaded]
             report
           end
 
@@ -141,6 +139,18 @@ module Legion
           end
 
           private
+
+          def verified_change(&)
+            revision = self.class.verification
+            checks = self.class.firmware_checks(revision: revision)
+            return unavailable(checks, :disabled) unless settings[:enabled].equal?(true)
+            return unavailable(checks, :firmware_unavailable) unless checks.values.all?
+
+            state = change(revision: revision, &)
+            return unavailable(UNVERIFIED, :firmware_unavailable) unless state && revision.equal?(self.class.verification)
+
+            snapshot(state, checks)
+          end
 
           def unavailable(checks, reason)
             snapshot(read_state, checks).merge(reason: reason)
@@ -167,12 +177,14 @@ module Legion
 
           # Read under SQLite's writer reservation. A nested savepoint may
           # still roll back with the owner's transaction, so never cache rows.
-          def change
+          def change(revision: nil)
             raise Sequel::DatabaseError, 'local connection changed' unless @database.equal?(local_data_connection)
 
             unless @database
               return @lock.synchronize do
                 proposed = yield(@memory)
+                next if revision && !revision.equal?(self.class.verification)
+
                 @memory = proposed.merge(calibration_state: window(proposed)[:calibration_state])
               end
             end
@@ -184,7 +196,10 @@ module Legion
               proposed = yield(current)
               next current if proposed == current
 
-              save(proposed.merge(calibration_state: window(proposed)[:calibration_state]))
+              saved = save(proposed.merge(calibration_state: window(proposed)[:calibration_state]))
+              raise Sequel::Rollback if revision && !revision.equal?(self.class.verification)
+
+              saved
             end
           end
 
