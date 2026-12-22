@@ -14,6 +14,7 @@ module Legion
         class Bootstrap
           include Legion::Data::Helper
           include Legion::Settings::Helper
+          include Legion::Logging::Helper
 
           CHECKS = %i[containment authority privacy].freeze
           UNVERIFIED = CHECKS.to_h { |key| [key, false] }.freeze
@@ -51,6 +52,7 @@ module Legion
                 @verification = Object.new.freeze
                 @verifier = verifier
               end
+              log.debug 'action=register_verifier scope=installation'
               nil
             end
 
@@ -61,13 +63,24 @@ module Legion
             end
 
             def firmware_checks(revision: verification, **)
-              return UNVERIFIED unless revision && Legion::Extensions::Coldstart.settings[:enabled].equal?(true)
+              unless revision && Legion::Extensions::Coldstart.settings[:enabled].equal?(true)
+                log.debug { "action=verify_firmware status=skipped reason=#{revision ? :disabled : :no_verifier}" }
+                return UNVERIFIED
+              end
+
+              started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
 
               verifier = @instance_lock.synchronize { @verifier if revision.equal?(@verification) && @verified_connection.equal?(local_data_connection) }
               results = verifier&.call
-              return UNVERIFIED unless revision.equal?(verification) && results.is_a?(Hash)
+              unless revision.equal?(verification) && results.is_a?(Hash)
+                log.debug 'action=verify_firmware status=unverified reason=stale_or_missing_checks'
+                return UNVERIFIED
+              end
 
-              CHECKS.to_h { |key| [key, results.fetch(key, nil).equal?(true)] }.freeze
+              checks = CHECKS.to_h { |key| [key, results.fetch(key, nil).equal?(true)] }.freeze
+              elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+              log.debug { "action=verify_firmware checks=#{checks} elapsed_ms=#{elapsed_ms}" }
+              checks
             rescue Sequel::Error, SystemCallError, IOError => e
               handle_exception(e, level: :warn, operation: :coldstart_firmware)
               UNVERIFIED
@@ -81,6 +94,7 @@ module Legion
           end
 
           def begin_imprint(force: false, **)
+            log.debug { "action=begin_imprint force=#{force} storage=#{@database ? :local : :memory}" }
             verified_change do |current|
               next current if current[:started_at] && current[:firmware_loaded] && !force
 
@@ -90,7 +104,11 @@ module Legion
           end
 
           def load_firmware(**)
-            verified_change { |current| current.merge(firmware_loaded: true) }
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            report = verified_change { |current| current.merge(firmware_loaded: true) }
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.info "action=load_firmware outcome=#{report[:reason] || :ready} elapsed_ms=#{elapsed_ms}"
+            report
           end
 
           # The owner calls this inside the same local transaction that
@@ -99,8 +117,17 @@ module Legion
             unless event_id.instance_of?(String) && event_id.ascii_only? && event_id.match?(/\A[0-9a-f]{64}\z/)
               raise ArgumentError, 'event_id must be an opaque SHA-256 digest'
             end
-            return { success: false, recorded: false, reason: :disabled } unless settings[:enabled].equal?(true)
-            return { success: false, recorded: false, reason: :storage_unavailable } unless local_data_connected? && @database.equal?(local_data_connection)
+
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            log.debug 'action=accept_observation scope=installation'
+            unless settings[:enabled].equal?(true)
+              log.debug 'action=accept_observation status=skipped reason=disabled'
+              return { success: false, recorded: false, reason: :disabled }
+            end
+            unless local_data_connected? && @database.equal?(local_data_connection)
+              log.warn 'action=accept_observation status=skipped reason=storage_unavailable'
+              return { success: false, recorded: false, reason: :storage_unavailable }
+            end
 
             require 'legion/extensions/coldstart/local_models/receipt'
             recorded = false
@@ -112,17 +139,23 @@ module Legion
               recorded = true
               current.merge(observation_count: current[:observation_count] + 1)
             end
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.info "action=accept_observation recorded=#{recorded} observations=#{state[:observation_count]} elapsed_ms=#{elapsed_ms}"
             { success: true, recorded: recorded, observation_count: state[:observation_count] }
           end
 
           # Explicit local clients may still record a manual observation.
           def record_observation(**)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            log.debug 'action=record_observation source=manual'
             report = verified_change do |current|
               next current unless current[:started_at] && current[:firmware_loaded]
 
               current.merge(observation_count: current[:observation_count] + 1)
             end
             report[:reason] ||= :imprint_unavailable unless report[:started] && report[:firmware_loaded]
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.info "action=record_observation outcome=#{report[:reason] || :recorded} observations=#{report[:observation_count]} elapsed_ms=#{elapsed_ms}"
             report
           end
 
@@ -135,7 +168,14 @@ module Legion
           def calibration_state(**) = progress[:calibration_state]
 
           def progress(**)
-            snapshot(read_state, self.class.firmware_checks)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            report = snapshot(read_state, self.class.firmware_checks)
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.debug do
+              "action=coldstart_progress stage=#{report[:calibration_state]} active=#{report[:imprint_active]} " \
+                "observations=#{report[:observation_count]} firmware_loaded=#{report[:firmware_loaded]} elapsed_ms=#{elapsed_ms}"
+            end
+            report
           end
 
           private
@@ -153,6 +193,11 @@ module Legion
           end
 
           def unavailable(checks, reason)
+            if reason == :disabled
+              log.debug 'action=verify_imprint status=skipped reason=disabled'
+            else
+              log.warn "action=verify_imprint status=blocked reason=#{reason} failed_checks=#{checks.reject { |_, passed| passed }.keys.join(',')}"
+            end
             snapshot(read_state, checks).merge(reason: reason)
           end
 

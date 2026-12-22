@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/coldstart/settings'
+require 'legion/logging/helper'
 
 module Legion
   module Extensions
@@ -11,13 +12,21 @@ module Legion
         # can leave this decision. Never retain passages, paths or cue text.
         module Reference
           extend Legion::Settings::Helper
+          extend Legion::Logging::Helper
 
           module_function
 
           def candidates(scope:, references:, cues:, matcher:, **)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             config = settings
-            return [] unless config[:enabled].equal?(true)
-            return [] unless digest?(scope) && references.is_a?(Array) && cues.is_a?(Array) && cues.any?
+            unless config[:enabled].equal?(true)
+              log.debug 'action=reference_candidates status=skipped reason=disabled'
+              return []
+            end
+            unless digest?(scope) && references.is_a?(Array) && cues.is_a?(Array) && cues.any?
+              log.debug 'action=reference_candidates status=skipped reason=missing_scope_or_inputs'
+              return []
+            end
 
             limit = config[:max_references]
             take = config[:max_candidates]
@@ -26,12 +35,16 @@ module Legion
               raise ArgumentError, 'invalid extensions.coldstart reference limits'
             end
 
+            log.debug { "action=reference_candidates references=#{references.size} cues=#{cues.size} limit=#{limit} take=#{take}" }
             matches = references.first(limit).filter_map do |reference|
               match = matcher.call(scope: scope, reference: reference, cues: cues).first
               evidence(match, cues)
             end
-            matches.sort_by { |item| [-item[:matched_count], item[:document_id], item[:id]] }
-                   .uniq { |item| item[:document_id] }.first(take)
+            selected = matches.sort_by { |item| [-item[:matched_count], item[:document_id], item[:id]] }
+                              .uniq { |item| item[:document_id] }.first(take)
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.info "action=reference_candidates matched=#{matches.size} selected=#{selected.size} elapsed_ms=#{elapsed_ms}"
+            selected
           end
 
           def evidence(match, cues)

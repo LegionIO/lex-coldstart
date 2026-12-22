@@ -46,6 +46,13 @@ RSpec.describe 'lex-coldstart local persistence' do
     let(:bootstrap) { fresh_bootstrap }
     let(:event) { Digest::SHA256.hexdigest('confirmed occurrence') }
 
+    it 'reports the new receipt and replay with the same observation count' do
+      allow(bootstrap.log).to receive(:info)
+      2.times { bootstrap.accept_observation(event_id: event) }
+      expect(bootstrap.log).to have_received(:info).with(a_string_including('recorded=true observations=1 elapsed_ms=')).once
+      expect(bootstrap.log).to have_received(:info).with(a_string_including('recorded=false observations=1 elapsed_ms=')).once
+    end
+
     it 'retains a confirmed observation arriving before Once and deduplicates across restarts' do
       expect(bootstrap.accept_observation(event_id: event)).to eq(success: true, recorded: true, observation_count: 1)
       expect(bootstrap.started_at).to be_nil

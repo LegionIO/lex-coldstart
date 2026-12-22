@@ -11,6 +11,16 @@ Use Ruby 3.4 or newer.
 gem 'lex-coldstart', '>= 0.1.8'
 ```
 
+## Operation logs
+
+The Once actor and direct GAIA calls use Legion's native logger. At debug level,
+follow the live controls and the relationship's calibration stage. At info
+level, `action=begin_imprint` reports readiness and elapsed milliseconds,
+`action=accept_observation` distinguishes new receipts from replays, and
+`action=reference_candidates` reports the matched and selected counts.
+A receipt may still roll back with its owner's transaction. Warnings identify
+failed controls, unavailable storage and rejected file previews.
+
 ## Installation readiness
 
 The host installs a local verifier with

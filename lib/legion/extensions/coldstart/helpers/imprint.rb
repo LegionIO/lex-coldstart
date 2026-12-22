@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/coldstart/settings'
+require 'legion/logging/helper'
 
 module Legion
   module Extensions
@@ -8,6 +9,7 @@ module Legion
       module Helpers
         module Imprint
           extend Legion::Settings::Helper
+          extend Legion::Logging::Helper
 
           LAYERS = %i[firmware imprint_window continuous_learning].freeze
           BOOTSTRAP_TRACE_TYPES = %i[identity semantic procedural].freeze
@@ -29,6 +31,10 @@ module Legion
             raise ArgumentError, 'started_at is required for observed relationships' if observations_count.positive? && !started_at
 
             report = window(started_at: started_at, observation_count: observations_count)
+            log.debug do
+              "action=relationship_imprint observations=#{observations_count} active=#{report[:imprint_active]} " \
+                "stage=#{observations_count.zero? ? :not_started : report[:calibration_state]} multiplier=#{report[:current_multiplier]}"
+            end
             {
               observations_count: observations_count,
               active:             report[:imprint_active],
@@ -46,14 +52,19 @@ module Legion
 
           def initiative_context(imprint:, **)
             count = imprint.fetch(:observations_count, nil) if imprint.is_a?(Hash)
-            return { calibration_state: :not_started, uncertainty: 1.0 } unless count.is_a?(Integer) && count >= 0
+            unless count.is_a?(Integer) && count >= 0
+              log.debug 'action=initiative_context stage=not_started reason=no_observation_count'
+              return { calibration_state: :not_started, uncertainty: 1.0 }
+            end
 
             current = settings
             validate!(current: current)
             baseline = current[:imprint_entropy_baseline]
             total = baseline + current[:imprint_ramp_length]
-            { calibration_state: count.zero? ? :not_started : calibration(count: count, baseline: baseline, total: total),
-              uncertainty:       1.0 - [count, total].min.fdiv(total) }
+            stage = count.zero? ? :not_started : calibration(count: count, baseline: baseline, total: total)
+            uncertainty = 1.0 - [count, total].min.fdiv(total)
+            log.debug { "action=initiative_context observations=#{count} stage=#{stage} uncertainty=#{uncertainty}" }
+            { calibration_state: stage, uncertainty: uncertainty }
           end
 
           def current_multiplier(started_at:, observation_count:, **)

@@ -2,6 +2,7 @@
 
 ## [0.1.8] - 2026-12-22
 ### Added
+- Log live verification, calibration decisions, observation replay, reference selection and local previews with operation timings and warnings for blocked writes or rejected previews.
 - Verify live containment, authority and privacy controls at startup and on status reads. Reconnecting local storage requires fresh verification, and replacing the verifier during a write cancels activation. The local Once actor runs through the job engine without a subscription or downstream work.
 - Record each accepted installation event once using an opaque receipt in the owner's local transaction. Repeated startup and retries retain the original window.
 - Report relationship calibration independently and select bounded, attributed evidence from the current owner's approved references.
