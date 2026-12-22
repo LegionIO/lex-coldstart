@@ -25,13 +25,19 @@ module Legion
           # Only the caller's relationship-specific, accepted observations count.
           # Wall time, idle ticks and the shared bootstrap cannot supply evidence.
           def initiative_uncertainty(imprint:, **)
+            initiative_context(imprint: imprint).fetch(:uncertainty)
+          end
+
+          def initiative_context(imprint:, **)
             count = imprint.fetch(:observations_count, nil) if imprint.is_a?(Hash)
-            return 1.0 unless count.is_a?(Integer) && count >= 0
+            return { calibration_state: :not_started, uncertainty: 1.0 } unless count.is_a?(Integer) && count >= 0
 
             current = settings
             validate!(current)
-            total = current[:imprint_entropy_baseline] + current[:imprint_ramp_length]
-            1.0 - count.clamp(0, total).fdiv(total)
+            baseline = current[:imprint_entropy_baseline]
+            total = baseline + current[:imprint_ramp_length]
+            { calibration_state: count.zero? ? :not_started : calibration(count: count, baseline: baseline, total: total),
+              uncertainty:       1.0 - [count, total].min.fdiv(total) }
           end
 
           def current_multiplier(started_at:, observation_count:, **)
@@ -57,7 +63,7 @@ module Legion
               imprint_progress:   count.fdiv(total),
               current_multiplier: 1.0 + (remaining * (current[:imprint_max_multiplier] - 1.0)),
               current_layer:      count < total ? :imprint_window : :continuous_learning,
-              calibration_state:  calibration(started_at: started_at, count: count, baseline: baseline, total: total)
+              calibration_state:  started_at ? calibration(count: count, baseline: baseline, total: total) : :not_started
             }
           end
 
@@ -69,8 +75,7 @@ module Legion
             (Time.now.utc - started_at) > current[:imprint_safety_bound_seconds]
           end
 
-          def calibration(started_at:, count:, baseline:, total:)
-            return :not_started unless started_at
+          def calibration(count:, baseline:, total:)
             return :imprinting if count < baseline
 
             count < total ? :consolidating : :calibrated

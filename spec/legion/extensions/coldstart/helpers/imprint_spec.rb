@@ -23,6 +23,19 @@ RSpec.describe Legion::Extensions::Coldstart::Helpers::Imprint do
       Legion::Settings.with_overlay(extensions: { coldstart: configured }) { example.run }
     end
 
+    it 'reconstructs each relationship stage without installation state or borrowed calibration' do
+      expect(Legion::Extensions::Coldstart::Helpers::Bootstrap).not_to receive(:instance)
+      configured.merge!(imprint_entropy_baseline: 2, imprint_ramp_length: 2)
+      { 1 => [:imprinting, 0.75], 4 => [:calibrated, 0.0], 2 => [:consolidating, 0.5],
+        10 => [:calibrated, 0.0], 1_000_000 => [:calibrated, 0.0] }.each do |count, (state, uncertainty)|
+        imprint = { observations_count: count, calibration_state: :calibrated, active: false }.freeze
+        expect(described_class.initiative_context(imprint: imprint)).to eq(calibration_state: state, uncertainty: uncertainty)
+      end
+      [nil, {}, { observations_count: 0 }, { observations_count: '4' }, { observations_count: -1 }].each do |imprint|
+        expect(described_class.initiative_context(imprint: imprint)).to eq(calibration_state: :not_started, uncertainty: 1.0)
+      end
+    end
+
     it 'uses the same configured window for bootstrap progress and accepted partner observations' do
       configured.merge!(imprint_entropy_baseline: 2, imprint_ramp_length: 3, imprint_max_multiplier: 2.5)
       expect(described_class.current_multiplier(started_at: started, observation_count: 2)).to eq(2.5)

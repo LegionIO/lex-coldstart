@@ -1,6 +1,9 @@
 # Changelog
 
 ## [0.1.7] - 2026-12-19
+### Added
+- `Helpers::Imprint.initiative_context` reports the relationship's calibration stage and remaining uncertainty for goal selection. Only accepted observations advance the stage.
+
 ### Changed
 - Configure the observation baseline, ramp length, peak multiplier and elapsed-time warning under `extensions.coldstart`. Defaults preserve the 100-observation window and 3× peak.
 - Derive calibration and progress from stored observations under the current settings. Initiative uncertainty uses only the accepted observations supplied for the relationship.

@@ -120,12 +120,22 @@ initially to 0.0 after graduation. With the defaults, 50 observations give 0.5.
 An invalid or missing count leaves uncertainty at 1.0. Repeated reads have no
 effect. Self uses this signal to decide when clarification is useful.
 
+`initiative_context` reports the same uncertainty together with the relationship
+stage. Missing or zero observations give `:not_started`. The first accepted
+observation starts imprinting. The configured baseline starts consolidation
+and the end of the ramp marks calibration. A caller can rebuild this result
+from its own saved count without accessing the installation bootstrap.
+
 ```ruby
 require 'legion/extensions/coldstart/helpers/imprint'
 
 Legion::Extensions::Coldstart::Helpers::Imprint.initiative_uncertainty(
   imprint: { observations_count: 75 }
 ) # => 0.25
+
+Legion::Extensions::Coldstart::Helpers::Imprint.initiative_context(
+  imprint: { observations_count: 75 }
+) # => { calibration_state: :consolidating, uncertainty: 0.25 }
 ```
 
 ## Claude Context Ingestion
