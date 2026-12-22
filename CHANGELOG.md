@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.8] - 2026-12-22
+### Added
+- Verify live containment, authority and privacy controls at startup and on status reads. The local Once actor runs through the job engine without a subscription or downstream work.
+- Record each accepted installation event once using an opaque receipt in the owner's local transaction. Repeated startup and retries retain the original window.
+- Report relationship calibration independently and select bounded, attributed evidence from the current owner's approved references.
+
+### Changed
+- Move file previews from `Runners::Ingest` to the local `Legion::Extensions::Coldstart::Ingest.new` API. Update the host CLI and API together with this release. Previewing Markdown cannot write to shared Memory or establish firmware, human consent or direct experience.
+- Keep manual counting and force restart on the explicit local client. Disable automatic subscriptions, HTTP routes and tool discovery for installation operations.
+
 ## [0.1.7] - 2026-12-19
 ### Added
 - `Helpers::Imprint.initiative_context` reports the relationship's calibration stage and remaining uncertainty for goal selection. Only accepted observations advance the stage.

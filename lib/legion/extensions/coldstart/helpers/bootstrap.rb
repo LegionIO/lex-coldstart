@@ -3,6 +3,7 @@
 require 'legion/extensions/coldstart/helpers/imprint'
 require 'legion/data/local'
 require 'legion/data/helper'
+require 'legion/logging/helper'
 
 Legion::Data::Local.register_migrations(name: :coldstart, path: File.expand_path('../local_migrations', __dir__))
 
@@ -12,13 +13,17 @@ module Legion
       module Helpers
         class Bootstrap
           include Legion::Data::Helper
+          include Legion::Settings::Helper
 
-          attr_reader :started_at, :observation_count, :firmware_loaded
+          CHECKS = %i[containment authority privacy].freeze
+          UNVERIFIED = CHECKS.to_h { |key| [key, false] }.freeze
+          EMPTY_STATE = { started_at: nil, observation_count: 0, firmware_loaded: false, calibration_state: :not_started }.freeze
 
           @instance_lock = Mutex.new
 
           class << self
             include Legion::Data::Helper
+            include Legion::Logging::Helper
 
             def instance(**)
               @instance_lock.synchronize do
@@ -35,104 +40,190 @@ module Legion
                 @instance = nil
               end
             end
+
+            # Only the in-process owner can install a block. A block returning
+            # nil detaches the checks during shutdown or a mode switch.
+            def verify_with(**, &verifier)
+              raise ArgumentError, 'a local policy verifier is required' unless verifier
+
+              @instance_lock.synchronize { @verifier = verifier }
+              nil
+            end
+
+            def firmware_checks(**)
+              return UNVERIFIED unless Legion::Extensions::Coldstart.settings[:enabled].equal?(true)
+
+              verifier = @instance_lock.synchronize { @verifier }
+              results = verifier&.call
+              current = @instance_lock.synchronize { @verifier.equal?(verifier) }
+              return UNVERIFIED unless current && results.is_a?(Hash)
+
+              CHECKS.to_h { |key| [key, results.fetch(key, nil).equal?(true)] }.freeze
+            rescue Sequel::Error, SystemCallError, IOError => e
+              handle_exception(e, level: :warn, operation: :coldstart_firmware)
+              UNVERIFIED
+            end
           end
 
           def initialize(**)
+            @database = local_data_connection
             @lock = Mutex.new
-            @started_at = nil
-            @observation_count = 0
-            @firmware_loaded = false
-            @calibration_state = :not_started
-            load_from_local
+            @memory = EMPTY_STATE
           end
 
-          def begin_imprint(force: false, load_firmware: false, **)
-            @lock.synchronize do
-              firmware = @firmware_loaded || load_firmware
-              return snapshot if @started_at && !force && firmware == @firmware_loaded
+          def begin_imprint(force: false, **)
+            checks = self.class.firmware_checks
+            return unavailable(checks, :disabled) unless settings[:enabled].equal?(true)
+            return unavailable(checks, :firmware_unavailable) unless checks.values.all?
 
-              started = force ? Time.now.utc : @started_at || Time.now.utc
-              transition(started_at: started, observation_count: force ? 0 : @observation_count, firmware_loaded: firmware)
+            state = change do |current|
+              next current if current[:started_at] && current[:firmware_loaded] && !force
+
+              current.merge(started_at: force ? Time.now.utc : current[:started_at] || Time.now.utc,
+                            observation_count: force ? 0 : current[:observation_count], firmware_loaded: true)
             end
+            snapshot(state, checks)
           end
 
           def load_firmware(**)
-            @lock.synchronize do
-              transition(started_at: @started_at, observation_count: @observation_count, firmware_loaded: true)
-            end
+            checks = self.class.firmware_checks
+            return unavailable(checks, :disabled) unless settings[:enabled].equal?(true)
+            return unavailable(checks, :firmware_unavailable) unless checks.values.all?
+
+            snapshot(change { |current| current.merge(firmware_loaded: true) }, checks)
           end
 
+          # The owner calls this inside the same local transaction that
+          # accepts a human occurrence. Keep only its opaque id for replay.
+          def accept_observation(event_id:, **)
+            unless event_id.instance_of?(String) && event_id.ascii_only? && event_id.match?(/\A[0-9a-f]{64}\z/)
+              raise ArgumentError, 'event_id must be an opaque SHA-256 digest'
+            end
+            return { success: false, recorded: false, reason: :disabled } unless settings[:enabled].equal?(true)
+            return { success: false, recorded: false, reason: :storage_unavailable } unless local_data_connected? && @database.equal?(local_data_connection)
+
+            require 'legion/extensions/coldstart/local_models/receipt'
+            recorded = false
+            state = change do |current|
+              receipts = Legion::Data::Model::Local::Coldstart::Receipt.on(database: @database)
+              next current if receipts.first(event_id: event_id)
+
+              receipts.insert(event_id: event_id)
+              recorded = true
+              current.merge(observation_count: current[:observation_count] + 1)
+            end
+            { success: true, recorded: recorded, observation_count: state[:observation_count] }
+          end
+
+          # Explicit local clients may still record a manual observation.
           def record_observation(**)
-            @lock.synchronize do
-              transition(started_at: @started_at, observation_count: @observation_count + 1, firmware_loaded: @firmware_loaded)
+            checks = self.class.firmware_checks
+            state = change do |current|
+              next current unless current[:started_at] && ready?(current, checks)
+
+              current.merge(observation_count: current[:observation_count] + 1)
             end
+            report = snapshot(state, checks)
+            report[:reason] = :imprint_unavailable unless report[:started] && report[:firmware_loaded]
+            report
           end
 
-          def imprint_active?(**)
-            progress[:imprint_active]
-          end
-
-          def current_multiplier(**)
-            progress[:current_multiplier]
-          end
-
-          def current_layer(**)
-            progress[:current_layer]
-          end
-
-          def calibration_state(**)
-            progress[:calibration_state]
-          end
+          def started_at(**) = read_state[:started_at]
+          def observation_count(**) = read_state[:observation_count]
+          def firmware_loaded(**) = ready?(read_state, self.class.firmware_checks)
+          def imprint_active?(**) = progress[:imprint_active]
+          def current_multiplier(**) = progress[:current_multiplier]
+          def current_layer(**) = progress[:current_layer]
+          def calibration_state(**) = progress[:calibration_state]
 
           def progress(**)
-            @lock.synchronize { snapshot }
+            snapshot(read_state, self.class.firmware_checks)
           end
 
           private
 
-          def snapshot(started_at: @started_at, observation_count: @observation_count, firmware_loaded: @firmware_loaded)
-            state = Legion::Extensions::Coldstart::Helpers::Imprint.window(started_at: started_at, observation_count: observation_count)
-            state[:current_layer] = :firmware unless firmware_loaded
-            state[:calibration_state] = @calibration_state unless started_at
-            state.merge(firmware_loaded: firmware_loaded, observation_count: observation_count)
+          def unavailable(checks, reason)
+            snapshot(read_state, checks).merge(reason: reason)
           end
 
-          # Validate and persist before publishing the new count to other callers.
-          def transition(started_at:, observation_count:, firmware_loaded:)
-            state = snapshot(started_at: started_at, observation_count: observation_count, firmware_loaded: firmware_loaded)
-            save_to_local(started_at: started_at, state: state)
-            @started_at = started_at
-            @observation_count = observation_count
-            @firmware_loaded = firmware_loaded
-            @calibration_state = state[:calibration_state]
-            state
+          def window(state)
+            report = Legion::Extensions::Coldstart::Helpers::Imprint.window(started_at: state[:started_at], observation_count: state[:observation_count])
+            report[:calibration_state] = state[:calibration_state] unless state[:started_at]
+            report
           end
 
-          def save_to_local(started_at:, state:)
-            return unless local_data_connected?
+          def ready?(state, checks)
+            settings[:enabled].equal?(true) && state[:firmware_loaded] && checks.values.all?
+          end
+
+          def snapshot(state, checks)
+            ready = ready?(state, checks)
+            report = window(state)
+            report[:imprint_progress] = 0.0 unless state[:started_at]
+            report.merge!(current_layer: :firmware, imprint_active: false, current_multiplier: 1.0) unless ready
+            report.merge(scope: :installation, firmware_loaded: ready, firmware_checks: checks, started: !state[:started_at].nil?,
+                         observation_count: state[:observation_count])
+          end
+
+          # Read under SQLite's writer reservation. A nested savepoint may
+          # still roll back with the owner's transaction, so never cache rows.
+          def change
+            raise Sequel::DatabaseError, 'local connection changed' unless @database.equal?(local_data_connection)
+
+            unless @database
+              return @lock.synchronize do
+                proposed = yield(@memory)
+                @memory = proposed.merge(calibration_state: window(proposed)[:calibration_state])
+              end
+            end
+
+            # Keep invalid configuration distinct from a database error.
+            Legion::Extensions::Coldstart::Helpers::Imprint.validate!
+            @database.transaction(mode: :immediate, savepoint: true) do
+              current = read_state
+              proposed = yield(current)
+              next current if proposed == current
+
+              save(proposed.merge(calibration_state: window(proposed)[:calibration_state]))
+            end
+          end
+
+          def states
+            raise Sequel::DatabaseError, 'local connection changed' unless @database.equal?(local_data_connection)
 
             require 'legion/extensions/coldstart/local_models/bootstrap_state'
+            Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: @database)
+          end
+
+          def save(state)
             row = {
-              started_at_i:      started_at&.to_i,
+              started_at_i:      state[:started_at]&.to_i,
               observation_count: state[:observation_count],
               firmware_loaded:   state[:firmware_loaded],
               calibration_state: state[:calibration_state].to_s
             }
-            Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: local_data_connection)
-                                                                 .insert_conflict(target: :id, update: row).insert(row.merge(id: 1))
+            states.insert_conflict(target: :id, update: row).insert(row.merge(id: 1))
+            state
           end
 
-          def load_from_local
-            return unless local_data_connected?
+          def read_state
+            return @lock.synchronize { @memory } unless @database
 
-            require 'legion/extensions/coldstart/local_models/bootstrap_state'
-            row = Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: local_data_connection).first(id: 1)
-            return unless row
+            row = states.first(id: 1)
+            return EMPTY_STATE unless row
 
-            @started_at        = row[:started_at_i] ? Time.at(row[:started_at_i]).utc : nil
-            @observation_count = row[:observation_count].to_i
-            @firmware_loaded   = [true, 1].include?(row[:firmware_loaded])
-            @calibration_state = row[:calibration_state].to_sym
+            unless row[:observation_count].is_a?(Integer) && row[:observation_count] >= 0 &&
+                   (row[:started_at_i].nil? || row[:started_at_i].is_a?(Integer)) &&
+                   %w[not_started imprinting consolidating calibrated].include?(row[:calibration_state])
+              raise Sequel::DatabaseError, 'invalid installation state'
+            end
+
+            {
+              started_at:        row[:started_at_i] ? Time.at(row[:started_at_i]).utc : nil,
+              observation_count: row[:observation_count],
+              firmware_loaded:   [true, 1].include?(row[:firmware_loaded]),
+              calibration_state: row[:calibration_state].to_sym
+            }
           end
         end
       end

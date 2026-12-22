@@ -23,6 +23,8 @@ RSpec.describe Legion::Extensions::Coldstart::Client do
       abort unless Legion::Data::Local.registered_migrations.key?(:coldstart)
       abort unless Legion::Settings[:extensions][:sibling] == { enabled: false }
       client = Legion::Extensions::Coldstart::Client.new
+      abort if client.begin_imprint[:success]
+      Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { { containment: true, authority: true, privacy: true } }
       abort unless client.begin_imprint[:success]
       abort unless client.record_observation[:observation_count] == 1
       abort unless client.coldstart_progress[:imprint_progress] == 1.0 / 80

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/coldstart/helpers/bootstrap'
+require 'legion/extensions/coldstart/helpers/local_routes'
 require 'legion/logging/helper'
 
 module Legion
@@ -8,48 +9,66 @@ module Legion
     module Coldstart
       module Runners
         module Coldstart
-          # The standalone client can run before the host injects its Lex helpers.
           include Legion::Logging::Helper
-          extend self
 
-          def begin_imprint(force: false, **)
-            progress = bootstrap.begin_imprint(force: force, load_firmware: true)
-            log.info "[coldstart] imprint begun: force=#{force} multiplier=#{progress[:current_multiplier]}x"
-            {
-              success:           true,
-              started:           true,
-              imprint_active:    progress[:imprint_active],
-              multiplier:        progress[:current_multiplier],
-              observation_count: progress[:observation_count],
-              calibration_state: progress[:calibration_state]
-            }
+          extend self
+          extend Legion::Extensions::Coldstart::Helpers::LocalRoutes
+
+          # The standalone client can load without the host definition DSL.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            definition :begin_imprint,
+                       desc: 'Verify live controls and start or resume installation calibration.',
+                       remote_invocable: false, mcp_exposed: false, idempotent: true,
+                       inputs: {}, outputs: {
+                         success: { type: :boolean }, started: { type: :boolean }, scope: { type: :symbol },
+                         firmware_loaded: { type: :boolean }, firmware_checks: { type: :hash },
+                         observation_count: { type: :integer }, calibration_state: { type: :symbol },
+                         current_layer: { type: :symbol }, current_multiplier: { type: :float }, imprint_progress: { type: :float },
+                         imprint_active: { type: :boolean }, multiplier: { type: :float }, reason: { type: :symbol }
+                       }
+
+            definition :coldstart_progress,
+                       desc: 'Read the installation window and verify current firmware readiness.',
+                       remote_invocable: false, mcp_exposed: false, idempotent: true,
+                       inputs: {}, outputs: {
+                         success: { type: :boolean }, scope: { type: :symbol }, started: { type: :boolean },
+                         firmware_loaded: { type: :boolean }, firmware_checks: { type: :hash },
+                         observation_count: { type: :integer }, calibration_state: { type: :symbol },
+                         imprint_active: { type: :boolean }, imprint_progress: { type: :float },
+                         current_layer: { type: :symbol }, current_multiplier: { type: :float }
+                       }
+
+            definition :imprint_active?,
+                       desc: 'Report whether the installation currently permits imprinting.',
+                       remote_invocable: false, mcp_exposed: false, idempotent: true,
+                       inputs: {}, outputs: { success: { type: :boolean }, active: { type: :boolean } }
+
+            definition :current_multiplier,
+                       desc: 'Report the current installation multiplier.',
+                       remote_invocable: false, mcp_exposed: false, idempotent: true,
+                       inputs: {}, outputs: { success: { type: :boolean }, multiplier: { type: :float }, imprint_active: { type: :boolean } }
           end
 
-          def record_observation(**)
-            progress = bootstrap.record_observation
-            log.debug "[coldstart] observation: count=#{progress[:observation_count]} " \
-                      "calibration=#{progress[:calibration_state]} layer=#{progress[:current_layer]}"
-            progress.slice(:observation_count, :calibration_state, :current_layer, :current_multiplier).merge(success: true)
+          # The job accepts neither a reset flag nor policy assertions.
+          def begin_imprint(**)
+            state = bootstrap.begin_imprint
+            log.info "[coldstart] installation started=#{state[:started]} firmware_loaded=#{state[:firmware_loaded]}"
+            state.merge(success: !state.key?(:reason), multiplier: state[:current_multiplier])
           end
 
           def coldstart_progress(**)
-            progress = bootstrap.progress
-            log.debug "[coldstart] progress: #{progress.inspect}"
-            progress.merge(success: true)
+            bootstrap.progress.merge(success: true)
           end
 
           def imprint_active?(**)
-            active = bootstrap.imprint_active?
-            log.debug "[coldstart] imprint_active?=#{active}"
-            { success: true, active: active }
+            { success: true, active: bootstrap.imprint_active? }
           end
 
           def current_multiplier(**)
             progress = bootstrap.progress
-            multiplier = progress[:current_multiplier]
-            active = progress[:imprint_active]
-            log.debug "[coldstart] multiplier=#{multiplier} imprint_active=#{active}"
-            { success: true, multiplier: multiplier, imprint_active: active }
+            { success: true, multiplier: progress[:current_multiplier], imprint_active: progress[:imprint_active] }
           end
 
           private

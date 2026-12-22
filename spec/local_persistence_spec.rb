@@ -3,10 +3,12 @@
 require 'spec_helper'
 require 'legion/extensions/coldstart/client'
 require 'tmpdir'
+require 'digest/sha2'
 
 RSpec.describe 'lex-coldstart local persistence' do
   around do |example|
     Dir.mktmpdir do |directory|
+      Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { { containment: true, authority: true, privacy: true } }
       @database_path = File.join(directory, 'coldstart.sqlite3')
       Legion::Data::Local.setup(database: @database_path)
       require 'legion/extensions/coldstart/local_models/bootstrap_state'
@@ -14,12 +16,130 @@ RSpec.describe 'lex-coldstart local persistence' do
     ensure
       Legion::Data::Local.shutdown
       Legion::Extensions::Coldstart::Helpers::Bootstrap.reset!
+      Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { nil }
     end
   end
 
   def fresh_bootstrap
     Legion::Extensions::Coldstart::Helpers::Bootstrap.reset!
     Legion::Extensions::Coldstart::Helpers::Bootstrap.instance
+  end
+
+  def fail_next_state_write
+    # Permit the authoritative read, then fail the write after receipt insertion.
+    reads = 0
+    allow(Legion::Data::Model::Local::Coldstart::BootstrapState).to receive(:on).and_wrap_original do |original, **args|
+      reads += 1
+      raise Sequel::DatabaseError, 'write failed' if reads == 2
+
+      original.call(**args)
+    end
+  end
+
+  describe 'accepted installation receipts' do
+    let(:database) { Legion::Data::Local.connection }
+    let(:bootstrap) { fresh_bootstrap }
+    let(:event) { Digest::SHA256.hexdigest('confirmed occurrence') }
+
+    it 'retains a confirmed observation arriving before Once and deduplicates across restarts' do
+      expect(bootstrap.accept_observation(event_id: event)).to eq(success: true, recorded: true, observation_count: 1)
+      expect(bootstrap.started_at).to be_nil
+      bootstrap.begin_imprint
+      started = bootstrap.started_at
+      expect(bootstrap.accept_observation(event_id: event)).to eq(success: true, recorded: false, observation_count: 1)
+      Legion::Data::Local.shutdown
+      Legion::Data::Local.setup(database: @database_path)
+      restored = fresh_bootstrap
+      expect(restored.begin_imprint).to include(observation_count: 1, calibration_state: :imprinting)
+      expect(restored.started_at).to eq(started)
+      expect(restored.accept_observation(event_id: event)).to include(recorded: false, observation_count: 1)
+      receipts = Legion::Data::Model::Local::Coldstart::Receipt.on(database: Legion::Data::Local.connection)
+      expect(receipts.all).to eq([{ event_id: event }])
+    end
+
+    it 'does not publish a count or retain a receipt after an outer rollback' do
+      bootstrap.begin_imprint
+      database.transaction do
+        expect(bootstrap.accept_observation(event_id: event)).to include(recorded: true, observation_count: 1)
+        raise Sequel::Rollback
+      end
+      expect(bootstrap.progress).to include(observation_count: 0)
+      expect(bootstrap.accept_observation(event_id: event)).to include(recorded: true, observation_count: 1)
+    end
+
+    it 'rolls back the new receipt if the state write fails inside an outer transaction' do
+      bootstrap.begin_imprint
+      database.transaction do
+        fail_next_state_write
+        expect { bootstrap.accept_observation(event_id: event) }.to raise_error(Sequel::DatabaseError)
+      end
+      expect(bootstrap.observation_count).to eq(0)
+      expect(bootstrap.accept_observation(event_id: event)).to include(recorded: true, observation_count: 1)
+    end
+
+    it 'does not roll back a confirmed observation on duplicate concurrent delivery' do
+      bootstrap.begin_imprint
+      results = Array.new(8) { Thread.new { bootstrap.accept_observation(event_id: event) } }.map(&:value)
+      expect(results.count { |result| result[:recorded] }).to eq(1)
+      expect(results).to all(include(success: true, observation_count: 1))
+      expect(fresh_bootstrap.observation_count).to eq(1)
+    end
+
+    it 'serializes separate state readers without losing accepted occurrences' do
+      bootstrap.begin_imprint
+      clients = Array.new(6) { Legion::Extensions::Coldstart::Helpers::Bootstrap.new }
+      results = clients.each_with_index.map do |client, i|
+        Thread.new { client.accept_observation(event_id: Digest::SHA256.hexdigest(i.to_s)) }
+      end.map(&:value)
+      expect(results.map { |result| result[:observation_count] }).to match_array(1..6)
+      expect(clients.map(&:observation_count)).to eq([6] * 6)
+    end
+
+    it 'rejects malformed identifiers and disabled operation before inserting a row' do
+      [nil, 'human text', 'x' * 64, 'a' * 65, :unknown].each do |id|
+        expect { bootstrap.accept_observation(event_id: id) }.to raise_error(ArgumentError)
+      end
+      Legion::Settings.with_overlay(extensions: { coldstart: { enabled: false } }) do
+        expect(bootstrap.accept_observation(event_id: event)).to eq(success: false, recorded: false, reason: :disabled)
+      end
+      expect(Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: database).all).to be_empty
+    end
+
+    it 'preserves history but refuses stale readiness and never resets on a failed policy check' do
+      states = Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: database)
+      states.insert(id: 1, started_at_i: 1, observation_count: 120, firmware_loaded: true, calibration_state: 'calibrated')
+      row = states.first
+      Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { { containment: true, authority: false, privacy: true } }
+      expect(bootstrap.progress).to include(scope: :installation, firmware_loaded: false, observation_count: 120, current_layer: :firmware)
+      expect(bootstrap.begin_imprint(force: true)).to include(reason: :firmware_unavailable, observation_count: 120)
+      expect(states.first).to eq(row)
+      Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { { containment: true, authority: true, privacy: true } }
+      expect(bootstrap.begin_imprint).to include(firmware_loaded: true, current_layer: :continuous_learning)
+      expect(states.first).to eq(row)
+    end
+
+    it 'cannot acknowledge an accepted observation without a local database' do
+      Legion::Data::Local.shutdown
+      expect(fresh_bootstrap.accept_observation(event_id: event)).to eq(success: false, recorded: false, reason: :storage_unavailable)
+    end
+
+    it 'refuses stale references after a local connection change' do
+      stale = bootstrap
+      stale.begin_imprint
+      Legion::Data::Local.shutdown
+      Legion::Data::Local.setup(database: File.join(File.dirname(@database_path), 'new.sqlite3'))
+      expect(stale.accept_observation(event_id: event)).to include(success: false, reason: :storage_unavailable)
+      expect { stale.record_observation }.to raise_error(Sequel::DatabaseError, /connection changed/)
+      expect(fresh_bootstrap.observation_count).to eq(0)
+    end
+
+    it 'does not overwrite a damaged installation or accept input against it' do
+      rows = Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: database)
+      rows.insert(id: 1, observation_count: -1)
+      expect { bootstrap.begin_imprint }.to raise_error(Sequel::DatabaseError, /invalid installation state/)
+      expect { bootstrap.accept_observation(event_id: event) }.to raise_error(Sequel::DatabaseError, /invalid installation state/)
+      expect(rows.first[:observation_count]).to eq(-1)
+    end
   end
 
   describe 'save and load round-trip' do
@@ -101,7 +221,7 @@ RSpec.describe 'lex-coldstart local persistence' do
     it 'does not report or retain an observation if its write fails' do
       bootstrap = fresh_bootstrap
       bootstrap.begin_imprint
-      allow(Legion::Data::Model::Local::Coldstart::BootstrapState).to receive(:on).and_raise(Sequel::DatabaseError, 'write failed')
+      fail_next_state_write
       expect { bootstrap.record_observation }.to raise_error(Sequel::DatabaseError, 'write failed')
       expect(bootstrap.observation_count).to eq(0)
     end

@@ -22,6 +22,22 @@ module Legion
             window(started_at: started_at, observation_count: observation_count)[:imprint_progress]
           end
 
+          # Report only this relationship's accepted observations. A creation
+          # timestamp by itself supplies no evidence of a conversation.
+          def relationship(observations_count:, started_at:, **)
+            raise ArgumentError, 'observations_count must be a nonnegative integer' unless observations_count.is_a?(Integer) && observations_count >= 0
+            raise ArgumentError, 'started_at is required for observed relationships' if observations_count.positive? && !started_at
+
+            report = window(started_at: started_at, observation_count: observations_count)
+            {
+              observations_count: observations_count,
+              active:             report[:imprint_active],
+              multiplier:         report[:current_multiplier],
+              calibration_state:  observations_count.zero? ? :not_started : report[:calibration_state],
+              uncertainty:        observations_count.zero? ? 1.0 : 1.0 - report[:imprint_progress]
+            }
+          end
+
           # Only the caller's relationship-specific, accepted observations count.
           # Wall time, idle ticks and the shared bootstrap cannot supply evidence.
           def initiative_uncertainty(imprint:, **)
@@ -33,7 +49,7 @@ module Legion
             return { calibration_state: :not_started, uncertainty: 1.0 } unless count.is_a?(Integer) && count >= 0
 
             current = settings
-            validate!(current)
+            validate!(current: current)
             baseline = current[:imprint_entropy_baseline]
             total = baseline + current[:imprint_ramp_length]
             { calibration_state: count.zero? ? :not_started : calibration(count: count, baseline: baseline, total: total),
@@ -52,7 +68,7 @@ module Legion
           # Only the legacy bootstrap accepts numeric text.
           def window(started_at:, observation_count:, **)
             current = settings
-            validate!(current)
+            validate!(current: current)
             baseline = current[:imprint_entropy_baseline]
             ramp = current[:imprint_ramp_length]
             total = baseline + ramp
@@ -71,7 +87,7 @@ module Legion
             return false unless started_at
 
             current = settings
-            validate!(current)
+            validate!(current: current)
             (Time.now.utc - started_at) > current[:imprint_safety_bound_seconds]
           end
 
@@ -82,7 +98,7 @@ module Legion
           end
           private_class_method :calibration
 
-          def validate!(current)
+          def validate!(current: settings, **)
             raise ArgumentError, 'extensions.coldstart must be a hash' unless current.is_a?(Hash)
 
             %i[imprint_entropy_baseline imprint_ramp_length].each do |key|
@@ -101,7 +117,6 @@ module Legion
 
             raise ArgumentError, 'extensions.coldstart.imprint_safety_bound_seconds must be finite and positive'
           end
-          private_class_method :validate!
 
           def finite?(value)
             (value.is_a?(Integer) || value.is_a?(Float)) && value.to_f.finite?
