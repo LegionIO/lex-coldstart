@@ -1,76 +1,112 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/coldstart/settings'
+
 module Legion
   module Extensions
     module Coldstart
       module Helpers
         module Imprint
-          # Three learning layers (spec: cold-start-spec.md)
+          extend Legion::Settings::Helper
+
           LAYERS = %i[firmware imprint_window continuous_learning].freeze
-
-          # Interaction-denominated imprint parameters
-          IMPRINT_ENTROPY_BASELINE = 50   # observations before window begins narrowing
-          IMPRINT_RAMP_LENGTH      = 50   # additional observations over which multiplier ramps down
-          IMPRINT_MAX_MULTIPLIER   = 3.0  # consolidation rate multiplier at full imprint
-          IMPRINT_SAFETY_BOUND     = 30 * 86_400 # wall-clock safety: warn if window open >30 days
-
-          # Self-play bootstrap parameters
-          SELF_PLAY_ITERATIONS    = 100
-          BOOTSTRAP_TRACE_TYPES   = %i[identity semantic procedural].freeze
+          BOOTSTRAP_TRACE_TYPES = %i[identity semantic procedural].freeze
 
           module_function
 
-          def imprint_active?(started_at:, observation_count:)
-            return false unless started_at
-
-            observation_count < (IMPRINT_ENTROPY_BASELINE + IMPRINT_RAMP_LENGTH)
+          def imprint_active?(started_at:, observation_count:, **)
+            window(started_at: started_at, observation_count: observation_count)[:imprint_active]
           end
 
           def imprint_progress(started_at:, observation_count:, **)
-            return 1.0 unless started_at
-
-            observation_progress(count: observation_count.to_f)
+            window(started_at: started_at, observation_count: observation_count)[:imprint_progress]
           end
 
           # Only the caller's relationship-specific, accepted observations count.
           # Wall time, idle ticks and the shared bootstrap cannot supply evidence.
           def initiative_uncertainty(imprint:, **)
-            count = imprint[:observations_count] if imprint.is_a?(Hash)
-            return 1.0 unless count.is_a?(Integer) && count >= 0
-
-            1.0 - observation_progress(count: count)
+            initiative_context(imprint: imprint).fetch(:uncertainty)
           end
 
-          def observation_progress(count:, **)
-            total = Legion::Extensions::Coldstart::Helpers::Imprint::IMPRINT_ENTROPY_BASELINE +
-                    Legion::Extensions::Coldstart::Helpers::Imprint::IMPRINT_RAMP_LENGTH
-            count.clamp(0, total).fdiv(total)
-          end
-          private_class_method :observation_progress
+          def initiative_context(imprint:, **)
+            count = imprint.fetch(:observations_count, nil) if imprint.is_a?(Hash)
+            return { calibration_state: :not_started, uncertainty: 1.0 } unless count.is_a?(Integer) && count >= 0
 
-          def current_multiplier(started_at:, observation_count:)
-            return 1.0 unless started_at
-            return IMPRINT_MAX_MULTIPLIER if observation_count < IMPRINT_ENTROPY_BASELINE
-
-            ramp_progress = [(observation_count - IMPRINT_ENTROPY_BASELINE).to_f / IMPRINT_RAMP_LENGTH, 1.0].min
-            IMPRINT_MAX_MULTIPLIER - ((IMPRINT_MAX_MULTIPLIER - 1.0) * ramp_progress)
+            current = settings
+            validate!(current)
+            baseline = current[:imprint_entropy_baseline]
+            total = baseline + current[:imprint_ramp_length]
+            { calibration_state: count.zero? ? :not_started : calibration(count: count, baseline: baseline, total: total),
+              uncertainty:       1.0 - [count, total].min.fdiv(total) }
           end
 
-          def current_layer(started_at:, observation_count:)
-            return :continuous_learning unless started_at
-
-            if observation_count < (IMPRINT_ENTROPY_BASELINE + IMPRINT_RAMP_LENGTH)
-              :imprint_window
-            else
-              :continuous_learning
-            end
+          def current_multiplier(started_at:, observation_count:, **)
+            window(started_at: started_at, observation_count: observation_count)[:current_multiplier]
           end
 
-          def safety_bound_exceeded?(started_at:)
+          def current_layer(started_at:, observation_count:, **)
+            window(started_at: started_at, observation_count: observation_count)[:current_layer]
+          end
+
+          # Keep one settings snapshot for the report, even across a reload.
+          # Only the legacy bootstrap accepts numeric text.
+          def window(started_at:, observation_count:, **)
+            current = settings
+            validate!(current)
+            baseline = current[:imprint_entropy_baseline]
+            ramp = current[:imprint_ramp_length]
+            total = baseline + ramp
+            count = started_at ? observation_count.to_f.clamp(0, total) : total
+            remaining = (total - count).fdiv(ramp).clamp(0.0, 1.0)
+            {
+              imprint_active:     count < total,
+              imprint_progress:   count.fdiv(total),
+              current_multiplier: 1.0 + (remaining * (current[:imprint_max_multiplier] - 1.0)),
+              current_layer:      count < total ? :imprint_window : :continuous_learning,
+              calibration_state:  started_at ? calibration(count: count, baseline: baseline, total: total) : :not_started
+            }
+          end
+
+          def safety_bound_exceeded?(started_at:, **)
             return false unless started_at
 
-            (Time.now.utc - started_at) > IMPRINT_SAFETY_BOUND
+            current = settings
+            validate!(current)
+            (Time.now.utc - started_at) > current[:imprint_safety_bound_seconds]
           end
+
+          def calibration(count:, baseline:, total:)
+            return :imprinting if count < baseline
+
+            count < total ? :consolidating : :calibrated
+          end
+          private_class_method :calibration
+
+          def validate!(current)
+            raise ArgumentError, 'extensions.coldstart must be a hash' unless current.is_a?(Hash)
+
+            %i[imprint_entropy_baseline imprint_ramp_length].each do |key|
+              value = current[key]
+              raise ArgumentError, "extensions.coldstart.#{key} must be a positive integer" unless value.is_a?(Integer) && value.positive?
+            end
+
+            total = current[:imprint_entropy_baseline] + current[:imprint_ramp_length]
+            raise ArgumentError, 'imprint window exceeds exact observation precision' if total > (1 << Float::MANT_DIG)
+
+            peak = current[:imprint_max_multiplier]
+            raise ArgumentError, 'extensions.coldstart.imprint_max_multiplier must be finite and at least 1' unless finite?(peak) && peak >= 1
+
+            seconds = current[:imprint_safety_bound_seconds]
+            return if finite?(seconds) && seconds.positive?
+
+            raise ArgumentError, 'extensions.coldstart.imprint_safety_bound_seconds must be finite and positive'
+          end
+          private_class_method :validate!
+
+          def finite?(value)
+            (value.is_a?(Integer) || value.is_a?(Float)) && value.to_f.finite?
+          end
+          private_class_method :finite?
         end
       end
     end

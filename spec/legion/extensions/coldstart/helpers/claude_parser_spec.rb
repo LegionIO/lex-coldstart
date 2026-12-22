@@ -51,6 +51,61 @@ RSpec.describe Legion::Extensions::Coldstart::Helpers::ClaudeParser do
     end
   end
 
+  describe 'trace settings' do
+    it 'applies partial overrides on the next parse while preserving recognized headings and firmware safeguards' do
+      ingest = {
+        default_trace_type: 'procedural', confidence: 0,
+        sections: {
+          default:      { valence: -0.3 },
+          gotchas:      { intensity: 0.0 },
+          architecture: { valence: 0.0 },
+          dependencies: { valence: 0.8 },
+          hard_rules:   { valence: 1.0, intensity: 0.6 }
+        }
+      }
+      Legion::Settings.with_overlay(extensions: { coldstart: { ingest: ingest } }) do
+        traces = described_class.parse_file(memory_path)
+        expect(traces.first).to include(trace_type: :procedural, confidence: 0, emotional_valence: -0.3, emotional_intensity: 0.3)
+        expect(traces.find { |row| row[:heading_slug] == 'hard-rules' }).to include(
+          trace_type: :firmware, confidence: 1.0, emotional_valence: 0.0, emotional_intensity: 0.6
+        )
+        expect(traces.find { |row| row[:heading_slug] == 'key-architecture-facts' }).to include(
+          trace_type: :semantic, emotional_valence: 0.0, emotional_intensity: 0.4
+        )
+        expect(traces.find { |row| row[:heading_slug] == 'cli-gotchas' }).to include(
+          trace_type: :procedural, emotional_valence: -0.4, emotional_intensity: 0.0
+        )
+        expect(described_class.classify_valence('Dependencies')).to eq(valence: 0.8, intensity: 0.3)
+        expect(described_class.classify_section('Other notes')).to eq(:procedural)
+        expect(described_class.classify_section('Identity Auth Pattern')).to eq(:identity)
+      end
+      expect(described_class.parse_file(memory_path).first).to include(trace_type: :semantic, confidence: 0.7, emotional_valence: 0.1)
+      expect(described_class.classify_valence('CLI Gotchas')).to eq(valence: -0.4, intensity: 0.5)
+    end
+
+    it 'prevents an unrecognized section from becoming firmware or an unsupported trace type' do
+      [:firmware, 'firmware', 'invalid', nil].each do |type|
+        Legion::Settings.with_overlay(extensions: { coldstart: { ingest: { default_trace_type: type } } }) do
+          expect { described_class.parse_file(memory_path) }.to raise_error(ArgumentError, /default_trace_type/)
+        end
+      end
+    end
+
+    it 'rejects invalid and nonfinite weights before returning trace candidates' do
+      [
+        { confidence: 1.1 }, { confidence: -1 }, { confidence: false },
+        { sections: { default: { valence: Float::NAN } } },
+        { sections: { architecture: { valence: -1.1 } } },
+        { sections: { gotchas: { intensity: Float::INFINITY } } },
+        { sections: { hard_rules: { intensity: -0.5 } } }
+      ].each do |ingest|
+        Legion::Settings.with_overlay(extensions: { coldstart: { ingest: ingest } }) do
+          expect { described_class.parse_file(memory_path) }.to raise_error(ArgumentError, /extensions.coldstart.ingest/)
+        end
+      end
+    end
+  end
+
   describe '.split_sections' do
     it 'splits on ## headers' do
       content = "## First\nline1\n## Second\nline2\n"

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+ENV['LEGION_DNS_BOOTSTRAP'] = 'false'
+
 require 'bundler/setup'
 require 'legion/logging'
 require 'legion/settings'
@@ -25,11 +27,11 @@ module Legion
 
     module Actors
       class Every
-        include Helpers::Lex
+        include Legion::Extensions::Helpers::Lex
       end
 
       class Once
-        include Helpers::Lex
+        include Legion::Extensions::Helpers::Lex
       end
     end
   end

@@ -1,35 +1,43 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
-require 'sequel'
-require 'sequel/extensions/migration'
+require 'legion/extensions/coldstart/client'
+require 'tmpdir'
 
 RSpec.describe 'lex-coldstart local persistence' do
-  let(:db) { Sequel.sqlite }
-  let(:migration_path) do
-    File.join(__dir__, '..', 'lib', 'legion', 'extensions', 'coldstart', 'local_migrations')
-  end
-
-  before do
-    Sequel::TimestampMigrator.new(db, migration_path).run
-    stub_const('Legion::Data::Local', local_mod)
-    Legion::Extensions::Coldstart::Helpers::Bootstrap.reset!
-  end
-
-  let(:local_mod) do
-    db_ref = db
-    Module.new do
-      define_singleton_method(:connected?) { true }
-      define_singleton_method(:connection) { db_ref }
+  around do |example|
+    Dir.mktmpdir do |directory|
+      @database_path = File.join(directory, 'coldstart.sqlite3')
+      Legion::Data::Local.setup(database: @database_path)
+      require 'legion/extensions/coldstart/local_models/bootstrap_state'
+      example.run
+    ensure
+      Legion::Data::Local.shutdown
+      Legion::Extensions::Coldstart::Helpers::Bootstrap.reset!
     end
   end
 
   def fresh_bootstrap
     Legion::Extensions::Coldstart::Helpers::Bootstrap.reset!
-    Legion::Extensions::Coldstart::Helpers::Bootstrap.new
+    Legion::Extensions::Coldstart::Helpers::Bootstrap.instance
   end
 
   describe 'save and load round-trip' do
+    it 'keeps distinct local databases separate when a client survives a reconnect' do
+      fresh_bootstrap
+      client = Legion::Extensions::Coldstart::Client.new
+      client.begin_imprint
+      client.record_observation
+      Legion::Data::Local.shutdown
+      Legion::Data::Local.setup(database: File.join(File.dirname(@database_path), 'another.sqlite3'))
+      expect(client.coldstart_progress).to include(observation_count: 0, current_layer: :firmware)
+      client.begin_imprint
+      2.times { client.record_observation }
+      Legion::Data::Local.shutdown
+      Legion::Data::Local.setup(database: @database_path)
+      expect(client.coldstart_progress).to include(observation_count: 1, current_layer: :imprint_window)
+    end
+
     it 'persists firmware_loaded after load_firmware' do
       b = fresh_bootstrap
       b.load_firmware
@@ -50,6 +58,64 @@ RSpec.describe 'lex-coldstart local persistence' do
       b.begin_imprint
       b2 = fresh_bootstrap
       expect(b2.calibration_state).to eq(:imprinting)
+    end
+  end
+
+  describe 'changing the imprint window across restarts' do
+    let(:configuration) { { imprint_entropy_baseline: 2, imprint_ramp_length: 2, imprint_max_multiplier: 2.0 } }
+
+    around do |example|
+      Legion::Settings.with_overlay(extensions: { coldstart: configuration }) { example.run }
+    end
+
+    it 'reinterprets stored counts without rewriting evidence or changing the firmware phase' do
+      bootstrap = fresh_bootstrap
+      expect(bootstrap.current_layer).to eq(:firmware)
+      bootstrap.load_firmware
+      bootstrap.begin_imprint
+      3.times { bootstrap.record_observation }
+      expect(bootstrap.progress).to include(calibration_state: :consolidating, current_multiplier: 1.5, imprint_progress: 0.75)
+      row = Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: Legion::Data::Local.connection).first
+      Legion::Data::Local.shutdown
+      Legion::Data::Local.setup(database: @database_path)
+      configuration[:imprint_entropy_baseline] = 4
+      restored = fresh_bootstrap
+      expect(restored.progress).to include(calibration_state: :imprinting, current_multiplier: 2.0, imprint_progress: 0.5,
+                                           firmware_loaded: true, observation_count: 3)
+      configuration[:imprint_entropy_baseline] = 1
+      expect(restored.progress).to include(calibration_state: :calibrated, current_layer: :continuous_learning, current_multiplier: 1.0)
+      expect(Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: Legion::Data::Local.connection).first).to eq(row)
+      expect(Legion::Extensions::Coldstart::Helpers::Imprint.initiative_uncertainty(imprint: {})).to eq(1.0)
+    end
+
+    it 'rejects an invalid runner request before changing firmware or writing the first row' do
+      bootstrap = fresh_bootstrap
+      configuration[:imprint_ramp_length] = 0
+      client = Legion::Extensions::Coldstart::Client.new
+      expect { client.begin_imprint(force: true) }.to raise_error(ArgumentError, /imprint_ramp_length/)
+      expect(bootstrap.firmware_loaded).to be(false)
+      expect(bootstrap.started_at).to be_nil
+      expect(Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: Legion::Data::Local.connection).first).to be_nil
+    end
+
+    it 'does not report or retain an observation if its write fails' do
+      bootstrap = fresh_bootstrap
+      bootstrap.begin_imprint
+      allow(Legion::Data::Model::Local::Coldstart::BootstrapState).to receive(:on).and_raise(Sequel::DatabaseError, 'write failed')
+      expect { bootstrap.record_observation }.to raise_error(Sequel::DatabaseError, 'write failed')
+      expect(bootstrap.observation_count).to eq(0)
+    end
+
+    it 'does not count or reset observations with invalid settings' do
+      bootstrap = fresh_bootstrap
+      bootstrap.begin_imprint
+      bootstrap.record_observation
+      row = Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: Legion::Data::Local.connection).first
+      configuration[:imprint_ramp_length] = 0
+      expect { bootstrap.record_observation }.to raise_error(ArgumentError, /imprint_ramp_length/)
+      expect { bootstrap.begin_imprint(force: true) }.to raise_error(ArgumentError, /imprint_ramp_length/)
+      expect(bootstrap.observation_count).to eq(1)
+      expect(Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: Legion::Data::Local.connection).first).to eq(row)
     end
   end
 
@@ -111,8 +177,8 @@ RSpec.describe 'lex-coldstart local persistence' do
     %i[not_started imprinting consolidating calibrated].each do |state|
       it "persists and restores :#{state}" do
         fresh_bootstrap
-        db[:bootstrap_state].where(id: 1).delete
-        db[:bootstrap_state].insert(
+        Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: Legion::Data::Local.connection).where(id: 1).delete
+        Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: Legion::Data::Local.connection).insert(
           id:                1,
           started_at_i:      nil,
           observation_count: 0,
@@ -126,15 +192,7 @@ RSpec.describe 'lex-coldstart local persistence' do
   end
 
   describe 'graceful no-op when Local is not connected' do
-    before do
-      stub_const('Legion::Data::Local', disconnected_mod)
-    end
-
-    let(:disconnected_mod) do
-      Module.new do
-        define_singleton_method(:connected?) { false }
-      end
-    end
+    before { Legion::Data::Local.shutdown }
 
     it 'does not raise on begin_imprint' do
       expect { fresh_bootstrap.begin_imprint }.not_to raise_error
@@ -156,13 +214,6 @@ RSpec.describe 'lex-coldstart local persistence' do
       expect(b.observation_count).to eq(0)
       expect(b.firmware_loaded).to be false
       expect(b.calibration_state).to eq(:not_started)
-    end
-  end
-
-  describe 'graceful no-op when Legion::Data::Local is not defined' do
-    it 'does not raise on initialize when constant is absent' do
-      hide_const('Legion::Data::Local')
-      expect { fresh_bootstrap }.not_to raise_error
     end
   end
 end
