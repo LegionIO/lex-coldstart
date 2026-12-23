@@ -310,32 +310,46 @@ RSpec.describe 'lex-coldstart local persistence' do
       expect(b2.started_at).not_to be_nil
     end
 
-    it 'does not reset started_at when begin_imprint is called again without force' do
-      first_time = Time.utc(2026, 4, 2, 12, 0, 0)
-      second_time = first_time + 60
-      allow(Time).to receive(:now).and_return(first_time, second_time)
+    context 'with an existing imprint window' do
+      let(:started_at) { Time.utc(2026, 4, 2, 12) }
+      let(:bootstrap) { fresh_bootstrap }
 
-      b = fresh_bootstrap
-      b.begin_imprint
-      original_started_at = b.started_at
+      before do
+        # Verification and logging may also read the clock during either operation.
+        allow(Time).to receive(:now).and_return(started_at)
+        bootstrap.begin_imprint
+        bootstrap.record_observation
+        expect(bootstrap.started_at).to eq(started_at)
+        expect(bootstrap.observation_count).to eq(1)
+      end
 
-      b.begin_imprint
+      it 'preserves the start and the observation when called again without force' do
+        allow(Time).to receive(:now).and_return(started_at + 60)
+        bootstrap.begin_imprint
 
-      expect(b.started_at.to_i).to eq(original_started_at.to_i)
-    end
+        restored = fresh_bootstrap
+        expect(restored.started_at).to eq(started_at)
+        expect(restored.observation_count).to eq(1)
+      end
 
-    it 'resets started_at when begin_imprint is called with force: true' do
-      first_time = Time.utc(2026, 4, 2, 12, 0, 0)
-      second_time = first_time + 60
-      allow(Time).to receive(:now).and_return(first_time, second_time)
+      it 'persists the time of a forced restart and resets the count' do
+        restarted_at = started_at + 60
+        allow(Time).to receive(:now).and_return(restarted_at)
+        bootstrap.begin_imprint(force: true)
 
-      b = fresh_bootstrap
-      b.begin_imprint
-      original_started_at = b.started_at
+        restored = fresh_bootstrap
+        expect(restored.started_at).to eq(restarted_at)
+        expect(restored.observation_count).to eq(0)
+      end
 
-      b.begin_imprint(force: true)
+      it 'resets the count even when both starts fall within one stored second' do
+        allow(Time).to receive(:now).and_return(started_at + 0.5)
+        bootstrap.begin_imprint(force: true)
 
-      expect(b.started_at.to_i).to be > original_started_at.to_i
+        restored = fresh_bootstrap
+        expect(restored.started_at).to eq(started_at)
+        expect(restored.observation_count).to eq(0)
+      end
     end
   end
 
