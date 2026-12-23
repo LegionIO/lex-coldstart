@@ -112,11 +112,11 @@ question or advance the relationship counter.
 
 ## Upgrading local previews from 0.1.7
 
-**Upgrade the host CLI and API alongside Coldstart.** Older host versions
-address `Runners::Ingest` and expect automatic shared Memory writes.
-That path is unsupported in 0.1.8. A caller-selected file path must stay out
-of task, HTTP and tool dispatch. Use this instance-only Ruby API for a local
-preview, including when the host CLI has not yet been upgraded.
+**Upgrade the host CLI and API alongside Coldstart.** With the current CLI,
+run `legionio coldstart preview PATH` for a local preview. To approve one
+specific file revision for the current person, use
+`legionio coldstart ingest FILE --approve`. Only the local command reads
+the file. Applications can preview documents using this instance-only API.
 
 ```ruby
 require 'legion/extensions/coldstart/ingest'
@@ -133,6 +133,29 @@ traversal skips hidden entries and symbolic links. A preview returns attributed
 `store_traces: true` returns `:owner_required` before reading the source.
 Keep preview content local. The owner must approve and scope a specific
 document revision before using it for a decision.
+
+### Older LegionIO commands
+
+LegionIO 1.9.52 extends a local object with the deprecated
+`Legion::Extensions::Coldstart::Runners::Ingest` mixin. Requiring
+`legion/extensions/coldstart` preserves that calling convention for
+`coldstart preview FILE` and `coldstart ingest FILE --dry-run`. Explicit
+directory previews work for any directory other than the current working
+directory. Older commands silently supply the working directory
+when no path was given, so this mixin rejects that selection. The current
+CLI accepts `preview .` as an explicit choice.
+
+The mixin cannot store traces. Legacy import requests return
+`success: false` and zero stored traces before the reader runs. Its methods
+are available only on an extended object. The job loader cannot discover
+them as runner functions.
+
+**Check the response body on 1.9.52.** Its `POST /api/coldstart/ingest`
+handler returns HTTP 201 even when `data.success` is false and
+`data.error` explains the rejection. That CLI can print a success banner
+before rendering the error and exiting with status 1. The current endpoint
+rejects path payloads with HTTP 422 and accepts only an approval or
+revocation request for the verified owner.
 
 ## Settings
 

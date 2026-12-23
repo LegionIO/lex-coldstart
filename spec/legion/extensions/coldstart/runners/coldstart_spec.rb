@@ -30,7 +30,7 @@ RSpec.describe Legion::Extensions::Coldstart::Runners::Coldstart do
       expect(described_class.skip_routes).to match_array(%i[begin_imprint coldstart_progress current_multiplier imprint_active?])
       expect(described_class.methods(false)).to be_empty
       expect(described_class).not_to respond_to(:record_observation, :accept_observation, :verify_with)
-      expect(Legion::Extensions::Coldstart::Runners.const_defined?(:Ingest, false)).to be(false)
+      expect(Legion::Extensions::Coldstart::Runners::Ingest).not_to respond_to(:preview_ingest, :ingest_file, :ingest_directory)
     end
 
     it 'starts the imprint window' do

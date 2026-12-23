@@ -8,6 +8,7 @@ require 'legion/extensions/coldstart/helpers/bootstrap'
 require 'legion/extensions/coldstart/helpers/claude_parser'
 require 'legion/extensions/coldstart/runners/coldstart'
 require 'legion/extensions/coldstart/ingest'
+require 'legion/extensions/coldstart/compat'
 
 module Legion
   module Extensions

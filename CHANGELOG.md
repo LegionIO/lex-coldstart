@@ -11,6 +11,10 @@
 - Move file previews from `Runners::Ingest` to the local `Legion::Extensions::Coldstart::Ingest.new` API. Update the host CLI and API together with this release. Previewing Markdown cannot write to shared Memory or establish firmware, human consent or direct experience.
 - Keep manual counting and force restart on the explicit local client. Disable automatic subscriptions, HTTP routes and tool discovery for installation operations.
 
+### Compatibility
+- Retain bounded, explicit previews for older LegionIO commands that extend a local object with the deprecated `Runners::Ingest` mixin. Reject unscoped writes and implicit working-directory scans with an upgrade message. The mixin has no callable job, HTTP route, subscription or tool.
+- LegionIO 1.9.52 returns HTTP 201 even for a rejected import. Check `data.success` and upgrade the host to use the current owner approval endpoint.
+
 ## [0.1.7] - 2026-12-19
 ### Added
 - `Helpers::Imprint.initiative_context` reports the relationship's calibration stage and remaining uncertainty for goal selection. Only accepted observations advance the stage.
