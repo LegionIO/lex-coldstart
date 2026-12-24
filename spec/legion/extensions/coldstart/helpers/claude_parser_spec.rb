@@ -178,6 +178,40 @@ RSpec.describe Legion::Extensions::Coldstart::Helpers::ClaudeParser do
   end
 
   describe '.parse_document' do
+    let(:document) { "## One\n- first\n## Two\n- second\n" }
+
+    it 'enforces the current configured limit across sections even when a caller offers a larger allowance' do
+      Legion::Settings.with_overlay(extensions: { coldstart: { ingest: { max_traces: 1 } } }) do
+        expect(described_class.parse_document(content: document, file_path: memory_path)).to be_nil
+        expect(described_class.parse_document(content: document, file_path: memory_path, max_traces: nil)).to be_nil
+        expect(described_class.parse_document(content: document, file_path: memory_path, max_traces: 2)).to be_nil
+      end
+      expect(described_class.parse_document(content: document, file_path: memory_path).size).to eq(2)
+    end
+
+    it 'accepts exactly the remaining count and keeps zero exhausted without returning a partial preview' do
+      expect(described_class.parse_document(content: document, file_path: memory_path, max_traces: 2).size).to eq(2)
+      expect(described_class.parse_document(content: document, file_path: memory_path, max_traces: 1)).to be_nil
+      expect(described_class.parse_document(content: document, file_path: memory_path, max_traces: 0)).to be_nil
+      expect(described_class.parse_document(content: '', file_path: memory_path, max_traces: 0)).to eq([])
+    end
+
+    it 'rejects a negative or noninteger remaining count' do
+      [-1, 0.5, '2', false].each do |value|
+        expect { described_class.parse_document(content: document, file_path: memory_path, max_traces: value) }.to raise_error(ArgumentError, /max_traces/)
+      end
+    end
+
+    it 'checks the configured bound independently of a valid caller allowance' do
+      [0, 1.5, 4097].each do |value|
+        Legion::Settings.with_overlay(extensions: { coldstart: { ingest: { max_traces: value } } }) do
+          expect { described_class.parse_document(content: document, file_path: memory_path, max_traces: 1) }.to raise_error(
+            ArgumentError, /extensions.coldstart.ingest.max_traces/
+          )
+        end
+      end
+    end
+
     it 'parses a MEMORY.md file into traces' do
       traces = parse(memory_path)
       expect(traces).to be_an(Array)

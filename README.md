@@ -8,7 +8,7 @@ starting the process and running a tick add zero observations.
 Use Ruby 3.4 or newer.
 
 ```ruby
-gem 'lex-coldstart', '>= 0.1.8'
+gem 'lex-coldstart', '>= 0.1.9'
 ```
 
 ## Operation logs
@@ -177,8 +177,15 @@ a sum no greater than 2⁵³.
 | `ingest.max_entries` | 512 | Directory entries visited, up to 2048 |
 | `ingest.max_traces` | 512 | Candidates per preview, up to 4096 |
 
-An oversized or invalid preview returns no partial result. For Markdown,
-`ingest.default_trace_type` accepts `semantic` (default), `procedural` or
+An oversized or invalid preview returns no partial result. Direct calls to
+`Helpers::ClaudeParser.parse_document` also honor `ingest.max_traces`.
+Pass a smaller nonnegative integer as `max_traces:` to reduce the remaining
+allowance, including to zero. Omitting the argument, passing `nil` or passing
+a larger integer keeps the configured limit. Other values raise `ArgumentError`.
+The parser returns `nil` when the document exceeds the remaining allowance.
+Empty input still returns an empty list.
+
+For Markdown, `ingest.default_trace_type` accepts `semantic` (default), `procedural` or
 `identity`. `ingest.confidence` defaults to 0.7. Under `ingest.sections`,
 valence ranges from −1 to 1 and intensity from 0 to 1. The `hard_rules`
 heading always has neutral valence and produces ordinary semantic candidates.

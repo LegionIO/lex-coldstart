@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.9] - 2026-12-24
+### Fixed
+- Apply `extensions.coldstart.ingest.max_traces` to direct Markdown parsing. A caller can reduce the remaining allowance to zero. Larger values cannot expand it. Negative or noninteger counts raise `ArgumentError` before parsing.
+
 ## [0.1.8] - 2026-12-22
 ### Added
 - Log live verification, calibration decisions, observation replay, reference selection and local previews with operation timings and warnings for blocked writes or rejected previews.

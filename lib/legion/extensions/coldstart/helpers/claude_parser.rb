@@ -44,14 +44,15 @@ module Legion
 
           # Text from a file is an attributed candidate. No heading or
           # filename can supply an operational control or a human observation.
-          def parse_document(content:, file_path:, max_traces: Legion::Extensions::Coldstart::MAX_TRACES, **)
+          def parse_document(content:, file_path:, max_traces: nil, **)
+            ingest = Legion::Extensions::Coldstart.settings[:ingest]
+            raise ArgumentError, 'extensions.coldstart.ingest must be a hash' unless ingest.is_a?(Hash)
+
+            limit = trace_limit(configured: ingest[:max_traces], remaining: max_traces)
             file_type = detect_file_type(file_path)
             sections = split_sections(content)
             source_name = File.basename(file_path)
             dir_context = extract_dir_context(file_path)
-
-            ingest = Legion::Extensions::Coldstart.settings[:ingest]
-            raise ArgumentError, 'extensions.coldstart.ingest must be a hash' unless ingest.is_a?(Hash)
 
             confidence = ingest[:confidence]
             validate_score!(name: :confidence, value: confidence, range: 0..1)
@@ -64,7 +65,7 @@ module Legion
 
               items = extract_items(section[:body])
               items.each do |item|
-                return nil if traces.size == max_traces
+                return nil if traces.size >= limit
 
                 inline_tags = extract_inline_tags(item)
                 traces << {
@@ -213,6 +214,19 @@ module Legion
             { valence: valence, intensity: weights[:intensity] }
           end
           private_class_method :weights_for
+
+          def trace_limit(configured:, remaining:)
+            maximum = Legion::Extensions::Coldstart::MAX_TRACES
+            unless configured.is_a?(Integer) && configured.between?(1, maximum)
+              raise ArgumentError, "extensions.coldstart.ingest.max_traces must be an integer in 1..#{maximum}"
+            end
+            return configured if remaining.nil?
+
+            raise ArgumentError, 'max_traces must be a nonnegative integer' unless remaining.is_a?(Integer) && remaining >= 0
+
+            [configured, remaining].min
+          end
+          private_class_method :trace_limit
 
           def validate_score!(name:, value:, range:)
             return if (value.is_a?(Integer) || value.is_a?(Float)) && range.cover?(value)
