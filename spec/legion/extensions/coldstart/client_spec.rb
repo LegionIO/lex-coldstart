@@ -23,6 +23,8 @@ RSpec.describe Legion::Extensions::Coldstart::Client do
       abort unless Legion::Data::Local.registered_migrations.key?(:coldstart)
       abort unless Legion::Settings[:extensions][:sibling] == { enabled: false }
       client = Legion::Extensions::Coldstart::Client.new
+      abort if client.begin_imprint[:success]
+      Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { { containment: true, authority: true, privacy: true } }
       abort unless client.begin_imprint[:success]
       abort unless client.record_observation[:observation_count] == 1
       abort unless client.coldstart_progress[:imprint_progress] == 1.0 / 80
@@ -37,6 +39,41 @@ RSpec.describe Legion::Extensions::Coldstart::Client do
       env = { 'HOME' => dir, 'LEGION_DNS_BOOTSTRAP' => 'false' }
       _output, error, status = Open3.capture3(env, RbConfig.ruby, '-Ilib', '-e', script, File.join(dir, 'settings.json'))
       expect(status).to be_success, error
+    end
+  end
+
+  it 'registers the same runner definitions when the client or host loads first' do
+    definition_module = <<~RUBY
+      module Legion
+        module Extensions
+          module Definitions
+            def definition(name, **options)
+              @definitions ||= {}
+              @definitions[name.to_sym] = options
+            end
+
+            def definitions
+              @definitions || {}
+            end
+          end
+        end
+      end
+    RUBY
+    suffix = <<~RUBY
+      require 'legion/extensions/coldstart/helpers/coldstart_definitions'
+      expected = %i[begin_imprint coldstart_progress imprint_active? current_multiplier]
+      abort unless Legion::Extensions::Coldstart::Runners::Coldstart.definitions.keys == expected
+    RUBY
+    sources = [
+      "require 'legion/extensions/coldstart/client'\n#{definition_module}#{suffix}",
+      "#{definition_module}require 'legion/extensions/coldstart/client'\n#{suffix}"
+    ]
+
+    Dir.mktmpdir do |dir|
+      sources.each do |source|
+        _output, error, status = Open3.capture3({ 'HOME' => dir, 'LEGION_DNS_BOOTSTRAP' => 'false' }, RbConfig.ruby, '-Ilib', '-e', source)
+        expect(status).to be_success, error
+      end
     end
   end
 

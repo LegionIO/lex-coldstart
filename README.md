@@ -1,210 +1,196 @@
 # lex-coldstart
 
-`lex-coldstart` tracks the beginning of an agent's learning period. By default, the first 50 observations use a 3× learning multiplier. It then falls to 1× over 50 more observations. The window depends on observed interactions. Consent and action permissions remain with the host.
+Coldstart starts or resumes an installation’s learning window after the host
+checks its controls. It also calculates a separate window for each
+relationship and ranks evidence from approved local documents. Reading a file,
+starting the process and running a tick add zero observations.
 
-## Learning Phases
-
-| Phase | Description |
-|-------|-------------|
-| `firmware` | Hardcoded values loaded before any observations |
-| `imprint_window` | Baseline and ramp, 100 observations by default |
-| `continuous_learning` | Post-imprint — normal operation |
-
-## Imprint settings
-
-The host and standalone helper read `extensions.coldstart`. The extension registers
-its defaults when the helper loads, so overrides can specify just the keys that
-change. A settings reload also restores the default for any override you remove.
-
-| Setting | Default | Meaning |
-|---------|---------|---------|
-| `imprint_entropy_baseline` | 50 | Observations at the initial multiplier |
-| `imprint_ramp_length` | 50 | Additional observations needed to reach 1× |
-| `imprint_max_multiplier` | 3.0 | Initial learning multiplier, a finite number of at least 1 |
-| `imprint_safety_bound_seconds` | 2592000 | Positive, finite elapsed time for `safety_bound_exceeded?` (30 days by default) |
-
-Both observation counts must be positive integers. Their sum must fit the exact
-integer range of a Ruby Float (up to 2⁵³). Invalid settings raise `ArgumentError`
-before the helper records an observation or resets the count. A setting change
-recomputes progress from the existing count. It leaves the stored history and
-start time intact. Crossing the elapsed-time bound alone never adds observations
-or ends imprinting.
-
-For a 60-observation window with a 2× peak, use the following settings.
-
-```json
-{
-  "extensions": {
-    "coldstart": {
-      "imprint_entropy_baseline": 20,
-      "imprint_ramp_length": 40,
-      "imprint_max_multiplier": 2.0
-    }
-  }
-}
-```
-
-## Installation
-
-Use Ruby 3.4 or newer and add this gem to your Gemfile.
+Use Ruby 3.4 or newer.
 
 ```ruby
-gem 'lex-coldstart', '>= 0.1.7'
+gem 'lex-coldstart', '>= 0.1.9'
 ```
 
-## Usage
+## Operation logs
 
-### Starting the Imprint
+The Once actor and direct GAIA calls use Legion's native logger. At debug level,
+follow the live controls and the relationship's calibration stage. At info
+level, `action=begin_imprint` reports readiness and elapsed milliseconds,
+`action=accept_observation` distinguishes new receipts from replays, and
+`action=reference_candidates` reports the matched and selected counts.
+A receipt may still roll back with its owner's transaction. Warnings identify
+failed controls, unavailable storage and rejected file previews.
 
-The startup actor and Ruby client share the same bootstrap. Calling `begin_imprint`
-again preserves the count and start time. To restart the window explicitly,
-use `client.begin_imprint(force: true)`.
+## Installation readiness
 
-With Legion Data 1.11.12 or newer connected to local SQLite, Coldstart stores
-the bootstrap in `Legion::Data::Model::Local::Coldstart::BootstrapState`. Progress
-reads leave the row unchanged. A failed write raises before the client publishes
-the new count. Without a local connection the bootstrap lasts for the current
-process only. The helper for one partner never reads or writes this bootstrap.
+The host installs a local verifier with
+`Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with`. Its block must
+run the host’s live containment, human authorization and privacy checks and
+return the results under `:containment`, `:authority` and `:privacy`. Install
+the verifier during agent startup, refresh it after extension discovery and
+detach it with `verify_with { nil }` at shutdown. Reinstall it after each
+local database reconnect, including when reopening the same file. Each
+registration is valid only for its own live connection. Only three explicit `true`
+results establish readiness. A previous success in SQLite cannot replace them.
+
+The host’s `Once` actor runs `Legion::Extensions::Coldstart::Runners::Coldstart.begin_imprint` through the
+normal job engine without creating a task row, starting a relationship or
+subscribing to a queue. A host can also start the installation before the
+actor fires. Repeated starts preserve the original time and count.
 
 ```ruby
 require 'legion/extensions/coldstart/client'
+
 client = Legion::Extensions::Coldstart::Client.new
-
-# Load firmware and begin imprint window
-result = client.begin_imprint
-# => { success: true, started: true, imprint_active: true, multiplier: 3.0,
-#      observation_count: 0, calibration_state: :imprinting }
+client.begin_imprint
+client.coldstart_progress.slice(:scope, :firmware_loaded, :firmware_checks,
+                                :observation_count, :current_layer)
 ```
 
-### Recording Observations
+Without a verifier, startup reports `success: false` and
+`reason: :firmware_unavailable`. Status rechecks live controls and returns
+`scope: :installation`. An unavailable control leaves the installation in
+`:firmware` with a 1× multiplier. Neither a task payload nor a document can
+enable a missing control.
 
-```ruby
-# Record that an observation occurred (increments counter toward entropy baseline)
-client.record_observation
-# => { success: true, observation_count: 1, calibration_state: :imprinting,
-#      current_layer: :imprint_window, current_multiplier: 3.0 }
-```
+### Observation accounting
 
-### Checking Status
+The owner of an accepted human action calls
+`Legion::Extensions::Coldstart::Helpers::Bootstrap.instance.accept_observation(event_id: digest)` inside its
+existing local SQLite transaction. Supply a stable, opaque, lowercase SHA-256
+digest for the unique occurrence. The receipt stores only that digest.
+The count, calibration stage and receipt commit together. A retry returns
+`recorded: false`. An outer rollback discards all three changes. A confirmed
+action arriving before the startup actor is retained.
 
-```ruby
-# Is the imprint window still active?
-client.imprint_active?
-# => { success: true, active: true }
+Legion Data 1.11.12 or newer manages the local `bootstrap_state` and
+`coldstart_receipts` tables. Upgrade the local migrations before accepting
+events. Without a local connection the manual client can use process-local
+state, but the owner cannot receive a durable acknowledgement.
 
-# Get the current learning multiplier
-client.current_multiplier
-# => { success: true, multiplier: 3.0, imprint_active: true }
+The explicit local client retains `record_observation` and
+`begin_imprint(force: true)` for manual administration of a verified
+installation. A forced restart clears the installation count and starts a
+fresh window. It preserves replay protection and all relationship history.
+Neither manual operation is available as a task.
 
-# Full progress report
-client.coldstart_progress
-# => { success: true, firmware_loaded: true, imprint_active: true,
-#      imprint_progress: 0.01, observation_count: 1, current_multiplier: 3.0,
-#      calibration_state: :imprinting, current_layer: :imprint_window }
-```
+## One relationship
 
-## Calibration States
-
-| State | Condition |
-|-------|-----------|
-| `:not_started` | Before `begin_imprint` |
-| `:imprinting` | Below the configured baseline |
-| `:consolidating` | At the baseline and through the ramp |
-| `:calibrated` | At or beyond the sum of the baseline and ramp |
-
-### Initiative for one partner
-
-GAIA supplies the count of accepted observations for the current relationship.
-The helper returns the fraction of the configured window remaining, from 1.0
-initially to 0.0 after graduation. With the defaults, 50 observations give 0.5.
-An invalid or missing count leaves uncertainty at 1.0. Repeated reads have no
-effect. Self uses this signal to decide when clarification is useful.
-
-`initiative_context` reports the same uncertainty together with the relationship
-stage. Missing or zero observations give `:not_started`. The first accepted
-observation starts imprinting. The configured baseline starts consolidation
-and the end of the ramp marks calibration. A caller can rebuild this result
-from its own saved count without accessing the installation bootstrap.
+Use only the accepted observation count and creation time for the selected
+person on this agent. With the default settings, the multiplier is 3× at 50
+observations, 2× at 75 and 1× at 100.
 
 ```ruby
 require 'legion/extensions/coldstart/helpers/imprint'
 
-Legion::Extensions::Coldstart::Helpers::Imprint.initiative_uncertainty(
-  imprint: { observations_count: 75 }
-) # => 0.25
-
-Legion::Extensions::Coldstart::Helpers::Imprint.initiative_context(
-  imprint: { observations_count: 75 }
-) # => { calibration_state: :consolidating, uncertainty: 0.25 }
+Legion::Extensions::Coldstart::Helpers::Imprint.relationship(
+  observations_count: 75, started_at: Time.utc(2026, 1, 1)
+)
+# => { observations_count: 75, active: true, multiplier: 2.0,
+#      calibration_state: :consolidating, uncertainty: 0.25 }
 ```
 
-## Claude Context Ingestion
+`initiative_context(imprint:)` returns the stage and uncertainty alone.
+Missing or zero observations give `:not_started`. An accepted observation
+begins `:imprinting`. The baseline starts `:consolidating`, and the end of the
+ramp gives `:calibrated`. Elapsed time supplies no evidence.
 
-The ingest runner parses `MEMORY.md` and `CLAUDE.md` into trace candidates.
-Load the optional `lex-agentic-memory` extension to store them. Without it,
-`ingest_file` returns the candidates and reports zero stored traces.
+## Approved project references
+
+At verified owner selection and when making a decision, the host obtains the
+current approved references for the exact agent, person and project. It passes
+those grants and the local Knowledge matcher to
+`Legion::Extensions::Coldstart::Helpers::Reference.candidates(scope:, references:, cues:, matcher:)`. Each
+match must pass the owner’s scope check. Repeat the lookup after a revocation,
+scope change or revision change. Do not reuse references from an earlier
+decision.
+
+The result contains only `document_id`, passage `id` and `matched_count` for
+each selected document. The host may use that evidence to choose a relevant
+clarification. A file cannot grant permissions, establish a preference, answer a
+question or advance the relationship counter.
+
+## Upgrading local previews from 0.1.7
+
+**Upgrade the host CLI and API alongside Coldstart.** With the current CLI,
+run `legionio coldstart preview PATH` for a local preview. To approve one
+specific file revision for the current person, use
+`legionio coldstart ingest FILE --approve`. Only the local command reads
+the file. Applications can preview documents using this instance-only API.
 
 ```ruby
-require 'legion/extensions/coldstart'
+require 'legion/extensions/coldstart/ingest'
 
-Legion::Extensions::Coldstart::Runners::Ingest.preview_ingest(
-  file_path: File.expand_path('CLAUDE.md')
-)
-
-Legion::Extensions::Coldstart::Runners::Ingest.ingest_file(
-  file_path: File.expand_path('MEMORY.md')
-)
-
-Legion::Extensions::Coldstart::Runners::Ingest.ingest_directory(
-  dir_path: File.expand_path('project')
-)
+reader = Legion::Extensions::Coldstart::Ingest.new
+reader.preview_ingest(file_path: File.expand_path('CLAUDE.md'))
+reader.ingest_directory(dir_path: File.expand_path('project'), store_traces: false)
 ```
 
-The parser assigns trace types from headings. Hard Rules produce firmware traces,
-gotchas produce procedural traces, and architecture notes produce semantic traces.
-The runner passes the shared imprint flag to Memory without recording an
-observation. Memory applies its own reinforcement rules. If Memory rejects a write, the result
-reports `success: false` and counts only the traces Memory accepted.
+The reader accepts an explicit Markdown file or an explicit directory.
+The directory pattern defaults to `**/{CLAUDE,MEMORY}.md`. Directory
+traversal skips hidden entries and symbolic links. A preview returns attributed
+`:imprint` candidates to the local caller and stores zero traces.
+`store_traces: true` returns `:owner_required` before reading the source.
+Keep preview content local. The owner must approve and scope a specific
+document revision before using it for a decision.
 
-### Ingestion settings
+### Older LegionIO commands
 
-Use `extensions.coldstart.ingest` to adjust future imports and previews.
-Unrecognized headings use `default_trace_type`, which defaults to `semantic`
-and also accepts `procedural` or `identity`. Only Hard Rules can create firmware
-traces. Their confidence stays at 1.0 and their valence stays neutral.
+LegionIO 1.9.52 extends a local object with the deprecated
+`Legion::Extensions::Coldstart::Runners::Ingest` mixin. Requiring
+`legion/extensions/coldstart` preserves that calling convention for
+`coldstart preview FILE` and `coldstart ingest FILE --dry-run`. Explicit
+directory previews work for any directory other than the current working
+directory. Older commands silently supply the working directory
+when no path was given, so this mixin rejects that selection. The current
+CLI accepts `preview .` as an explicit choice.
 
-`confidence` defaults to 0.7 for other traces. Confidence and intensity range
-from 0 to 1. Valence ranges from −1 to 1. Each field can be set independently.
+The mixin cannot store traces. Legacy import requests return
+`success: false` and zero stored traces before the reader runs. Its methods
+are available only on an extended object. The job loader cannot discover
+them as runner functions.
 
-| Key under `ingest.sections` | Valence | Intensity |
-|---|---:|---:|
-| `default` | 0.1 | 0.3 |
-| `gotchas` | −0.4 | 0.5 |
-| `architecture` | 0.3 | 0.4 |
-| `dependencies` | 0.1 | 0.3 |
-| `hard_rules` | 0.0 (fixed) | 0.8 |
+**Check the response body on 1.9.52.** Its `POST /api/coldstart/ingest`
+handler returns HTTP 201 even when `data.success` is false and
+`data.error` explains the rejection. That CLI can print a success banner
+before rendering the error and exiting with status 1. The current endpoint
+rejects path payloads with HTTP 422 and accepts only an approval or
+revocation request for the verified owner.
 
-`coactivation_limit` selects how many accepted traces to link within each file
-and section. The default and maximum are 10, bounding the work to 45 pairs.
-Set it to 0 to store traces without linking them. Use `store_traces: false`
-on the runner to skip storage for a single call.
+## Settings
 
-This example sets general confidence to 0.6, disables linking and changes only
-the intensity of architecture notes.
+Configure `extensions.coldstart`. Changes apply on the next read and preserve
+the underlying counts. The baseline and ramp must be positive integers with
+a sum no greater than 2⁵³.
 
-```json
-{
-  "extensions": {
-    "coldstart": {
-      "ingest": {
-        "confidence": 0.6,
-        "coactivation_limit": 0,
-        "sections": { "architecture": { "intensity": 0.9 } }
-      }
-    }
-  }
-}
-```
+| Key | Default | Meaning |
+|---|---:|---|
+| `enabled` | true | Permit startup, accepted receipts and reference selection |
+| `imprint_entropy_baseline` | 50 | Observations at the initial multiplier |
+| `imprint_ramp_length` | 50 | Additional observations required to reach 1× |
+| `imprint_max_multiplier` | 3.0 | Finite initial multiplier of at least 1 |
+| `imprint_safety_bound_seconds` | 2592000 | Positive elapsed-time warning bound |
+| `max_references` | 8 | Grants considered per decision, up to 32 |
+| `max_candidates` | 3 | Matching documents returned per decision, up to 8 |
+| `ingest.max_file_bytes` | 262144 | Bytes per preview file, up to 1048576 |
+| `ingest.max_files` | 16 | Files per directory preview, up to 64 |
+| `ingest.max_entries` | 512 | Directory entries visited, up to 2048 |
+| `ingest.max_traces` | 512 | Candidates per preview, up to 4096 |
+
+An oversized or invalid preview returns no partial result. Direct calls to
+`Legion::Extensions::Coldstart::Helpers::ClaudeParser.parse_document` also honor `ingest.max_traces`.
+Pass a smaller nonnegative integer as `max_traces:` to reduce the remaining
+allowance, including to zero. Omitting the argument, passing `nil` or passing
+a larger integer keeps the configured limit. Other values raise `ArgumentError`.
+The parser returns `nil` when the document exceeds the remaining allowance.
+Empty input still returns an empty list.
+
+For Markdown, `ingest.default_trace_type` accepts `semantic` (default), `procedural` or
+`identity`. `ingest.confidence` defaults to 0.7. Under `ingest.sections`,
+valence ranges from −1 to 1 and intensity from 0 to 1. The `hard_rules`
+heading always has neutral valence and produces ordinary semantic candidates.
+The old `coactivation_limit` setting no longer applies because previews never
+write traces or links.
 
 ## Development
 
@@ -212,7 +198,7 @@ the intensity of architecture notes.
 bundle install
 mkdir -p tmp
 bundle exec rspec --format json --out tmp/rspec_results.json --format progress --out tmp/rspec_progress.txt
-bundle exec rubocop
+bundle exec rubocop -A
 ```
 
 ## License

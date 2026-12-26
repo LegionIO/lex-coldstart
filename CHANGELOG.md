@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.1.10] - 2026-12-26
+### Fixed
+- Accept previews under symlinked platform prefixes while rejecting symlinked aliases and containing directory traversal against the resolved root.
+- Reject stale in-memory reads after a local database connects and prevent verifier-withdrawn in-memory restarts from publishing.
+- Register runner definitions when the host discovers Coldstart after a standalone client loaded first.
+
+### Changed
+- Move receipt persistence into `Legion::Extensions::Coldstart::ReceiptStore` and let `preview_ingest` own bounded file reads.
+
+## [0.1.9] - 2026-12-24
+### Fixed
+- Apply `extensions.coldstart.ingest.max_traces` to direct Markdown parsing. A caller can reduce the remaining allowance to zero. Larger values cannot expand it. Negative or noninteger counts raise `ArgumentError` before parsing.
+
+## [0.1.8] - 2026-12-22
+### Added
+- Log live verification, calibration decisions, observation replay, reference selection and local previews with operation timings and warnings for blocked writes or rejected previews.
+- Verify live containment, authority and privacy controls at startup and on status reads. Reconnecting local storage requires fresh verification, and replacing the verifier during a write cancels activation. The local Once actor runs through the job engine without a subscription or downstream work.
+- Record each accepted installation event once using an opaque receipt in the owner's local transaction. Repeated startup and retries retain the original window.
+- Report relationship calibration independently and select bounded, attributed evidence from the current owner's approved references.
+
+### Changed
+- Move file previews from `Runners::Ingest` to the local `Legion::Extensions::Coldstart::Ingest.new` API. Update the host CLI and API together with this release. Previewing Markdown cannot write to shared Memory or establish firmware, human consent or direct experience.
+- Keep manual counting and force restart on the explicit local client. Disable automatic subscriptions, HTTP routes and tool discovery for installation operations.
+
+### Compatibility
+- Retain bounded, explicit previews for older LegionIO commands that extend a local object with the deprecated `Runners::Ingest` mixin. Reject unscoped writes and implicit working-directory scans with an upgrade message. The mixin has no callable job, HTTP route, subscription or tool.
+- LegionIO 1.9.52 returns HTTP 201 even for a rejected import. Check `data.success` and upgrade the host to use the current owner approval endpoint.
+
 ## [0.1.7] - 2026-12-19
 ### Added
 - `Helpers::Imprint.initiative_context` reports the relationship's calibration stage and remaining uncertainty for goal selection. Only accepted observations advance the stage.

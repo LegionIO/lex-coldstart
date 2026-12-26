@@ -3,7 +3,7 @@
 module Legion
   module Extensions
     module Coldstart
-      VERSION = '0.1.7'
+      VERSION = '0.1.10'
     end
   end
 end

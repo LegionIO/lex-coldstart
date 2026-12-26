@@ -3,6 +3,35 @@
 require 'legion/extensions/coldstart/helpers/imprint'
 
 RSpec.describe Legion::Extensions::Coldstart::Helpers::Imprint do
+  describe '.relationship' do
+    it 'derives age, uncertainty and multiplier from one relationship and one settings snapshot' do
+      expect(Legion::Extensions::Coldstart::Helpers::Bootstrap).not_to receive(:instance)
+      [0, 1, 50, 75, 100, 105].each do |count|
+        report = described_class.relationship(observations_count: count, started_at: Time.at(1))
+        stage = described_class.initiative_context(imprint: { observations_count: count })
+        expect(report).to include(stage.merge(observations_count: count, active: count < 100))
+        expect(report[:multiplier]).to eq(described_class.current_multiplier(started_at: Time.now.utc, observation_count: count))
+      end
+    end
+
+    it 'distinguishes an empty relationship from a started imprint window' do
+      expect(described_class.relationship(observations_count: 0, started_at: nil)).to eq(
+        observations_count: 0, active: false, multiplier: 1.0, calibration_state: :not_started, uncertainty: 1.0
+      )
+      expect(described_class).to receive(:settings).once.and_call_original
+      expect(described_class.relationship(observations_count: 0, started_at: Time.at(1))).to include(
+        active: true, multiplier: 3.0, calibration_state: :not_started, uncertainty: 1.0
+      )
+    end
+
+    it 'never grants personal calibration to malformed or missing evidence' do
+      [nil, '5', 3.0, -1, false].each do |count|
+        expect { described_class.relationship(observations_count: count, started_at: Time.at(1)) }.to raise_error(ArgumentError)
+      end
+      expect { described_class.relationship(observations_count: 5, started_at: nil) }.to raise_error(ArgumentError)
+    end
+  end
+
   it 'shares the progress window while accepting additional context' do
     progress = described_class.imprint_progress(started_at: Time.at(1), observation_count: 42, context: :bootstrap)
     uncertainty = described_class.initiative_uncertainty(imprint: { observations_count: 42 }, context: :relationship)

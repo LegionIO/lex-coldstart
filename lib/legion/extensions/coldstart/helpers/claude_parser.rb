@@ -10,7 +10,7 @@ module Legion
           module_function
 
           SECTION_TYPE_MAP = {
-            /\bhard rules\b/i                        => :firmware,
+            /\bhard rules\b/i                        => :semantic,
             /\bidentity auth\b/i                     => :identity,
             /\barchitecture\b/i                      => :semantic,
             /\bkey concepts?\b|terminology/i         => :semantic,
@@ -42,20 +42,17 @@ module Legion
             /\bdependenc|integration|requirements?\b/i               => :dependencies
           }.freeze
 
-          # Parse a markdown file into an array of trace candidates.
-          # Each candidate is a Hash ready for lex-memory's store_trace.
-          #
-          # Returns Array<Hash> with keys:
-          #   :trace_type, :content_payload, :domain_tags, :origin, :confidence, :source_file
-          def parse_file(file_path)
-            content = File.read(file_path)
+          # Text from a file is an attributed candidate. No heading or
+          # filename can supply an operational control or a human observation.
+          def parse_document(content:, file_path:, max_traces: nil, **)
+            ingest = Legion::Extensions::Coldstart.settings[:ingest]
+            raise ArgumentError, 'extensions.coldstart.ingest must be a hash' unless ingest.is_a?(Hash)
+
+            limit = trace_limit(configured: ingest[:max_traces], remaining: max_traces)
             file_type = detect_file_type(file_path)
             sections = split_sections(content)
             source_name = File.basename(file_path)
             dir_context = extract_dir_context(file_path)
-
-            ingest = Legion::Extensions::Coldstart.settings[:ingest]
-            raise ArgumentError, 'extensions.coldstart.ingest must be a hash' unless ingest.is_a?(Hash)
 
             confidence = ingest[:confidence]
             validate_score!(name: :confidence, value: confidence, range: 0..1)
@@ -68,14 +65,16 @@ module Legion
 
               items = extract_items(section[:body])
               items.each do |item|
+                return nil if traces.size >= limit
+
                 inline_tags = extract_inline_tags(item)
                 traces << {
                   trace_type:          trace_type,
                   content_payload:     item.strip,
                   domain_tags:         (base_tags + inline_tags).uniq,
-                  origin:              file_type == :memory ? :firmware : :direct_experience,
-                  confidence:          trace_type == :firmware ? 1.0 : confidence,
-                  emotional_valence:   trace_type == :firmware ? 0.0 : section_valence[:valence],
+                  origin:              :imprint,
+                  confidence:          confidence,
+                  emotional_valence:   section_valence[:valence],
                   emotional_intensity: section_valence[:intensity],
                   heading_slug:        section[:heading_slug],
                   source_file:         file_path
@@ -84,16 +83,6 @@ module Legion
             end
 
             traces.reject { |t| t[:content_payload].empty? }
-          end
-
-          # Parse all matching markdown files under a directory.
-          # Returns Array<Hash> of trace candidates.
-          def parse_directory(dir_path, pattern: '**/{CLAUDE,MEMORY}.md')
-            Dir.glob(File.join(dir_path, pattern)).flat_map do |path|
-              next [] if skip_path?(path)
-
-              parse_file(path)
-            end
           end
 
           # Detect whether a file is a MEMORY.md or CLAUDE.md
@@ -164,12 +153,13 @@ module Legion
                 current_item = line.sub(/\A\s*[-*]\s+/, '').strip
               elsif line.match?(/\A\s{2,}[-*]\s+/) || (current_item && line.match?(/\A\s{2,}\S/))
                 # Sub-bullet or continuation of current bullet
-                current_item = "#{current_item || ''} #{line.strip}"
+                current_item ||= +''
+                current_item << ' ' << line.strip
               elsif line.strip.empty?
                 items << current_item if current_item && !current_item.strip.empty?
                 current_item = nil
               elsif current_item
-                current_item += " #{line.strip}"
+                current_item << ' ' << line.strip
               else
                 current_item = line.strip
               end
@@ -224,6 +214,19 @@ module Legion
             { valence: valence, intensity: weights[:intensity] }
           end
           private_class_method :weights_for
+
+          def trace_limit(configured:, remaining:)
+            maximum = Legion::Extensions::Coldstart::MAX_TRACES
+            unless configured.is_a?(Integer) && configured.between?(1, maximum)
+              raise ArgumentError, "extensions.coldstart.ingest.max_traces must be an integer in 1..#{maximum}"
+            end
+            return configured if remaining.nil?
+
+            raise ArgumentError, 'max_traces must be a nonnegative integer' unless remaining.is_a?(Integer) && remaining >= 0
+
+            [configured, remaining].min
+          end
+          private_class_method :trace_limit
 
           def validate_score!(name:, value:, range:)
             return if (value.is_a?(Integer) || value.is_a?(Float)) && range.cover?(value)
