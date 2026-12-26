@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.10] - 2026-12-26
+### Fixed
+- Accept previews under symlinked platform prefixes while rejecting symlinked aliases and containing directory traversal against the resolved root.
+- Reject stale in-memory reads after a local database connects and prevent verifier-withdrawn in-memory restarts from publishing.
+- Register runner definitions when the host discovers Coldstart after a standalone client loaded first.
+
+### Changed
+- Move receipt persistence into `Legion::Extensions::Coldstart::ReceiptStore` and let `preview_ingest` own bounded file reads.
+
 ## [0.1.9] - 2026-12-24
 ### Fixed
 - Apply `extensions.coldstart.ingest.max_traces` to direct Markdown parsing. A caller can reduce the remaining allowance to zero. Larger values cannot expand it. Negative or noninteger counts raise `ArgumentError` before parsing.

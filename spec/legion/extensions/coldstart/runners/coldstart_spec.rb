@@ -137,10 +137,14 @@ RSpec.describe Legion::Extensions::Coldstart::Runners::Coldstart do
 
     it 'reports a runtime check failure through the native exception helper and fails closed' do
       bootstrap = Legion::Extensions::Coldstart::Helpers::Bootstrap
+      events = []
+      Legion::Logging.exception_writer = ->(event, **) { events << event }
       client.begin_imprint
       bootstrap.verify_with { raise IOError, 'control unavailable' }
-      expect(bootstrap).to receive(:handle_exception).with(an_instance_of(IOError), level: :warn, operation: :coldstart_firmware)
       expect(client.coldstart_progress).to include(firmware_loaded: false, current_layer: :firmware, current_multiplier: 1.0)
+      expect(events).to include(include(exception_class: 'IOError', message: 'control unavailable'))
+    ensure
+      Legion::Logging.exception_writer = ->(_event, **) {}
     end
 
     it 'reports progress' do

@@ -11,12 +11,17 @@ module Legion
         include Legion::Logging::Helper
 
         def ingest_file(file_path:, store_traces: false, **)
-          started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-          log.debug { "action=preview_file store_traces=#{!store_traces.equal?(false)}" }
           unless store_traces.equal?(false)
             log.warn 'action=preview_file status=rejected reason=owner_required'
             return { success: false, error: :owner_required, traces: [], traces_parsed: 0, traces_stored: 0 }
           end
+
+          preview_ingest(file_path: file_path)
+        end
+
+        def preview_ingest(file_path:, **)
+          started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+          log.debug 'action=preview_file store_traces=false'
           unless markdown_file?(file_path)
             log.warn 'action=preview_file status=rejected reason=file_not_found'
             return { success: false, error: 'file not found' }
@@ -33,10 +38,6 @@ module Legion
           log.info "action=preview_file parsed=#{traces.size} elapsed_ms=#{elapsed_ms}"
           { success: true, file: file_path, file_type: Legion::Extensions::Coldstart::Helpers::ClaudeParser.detect_file_type(file_path),
             traces_parsed: traces.size, traces_stored: 0, traces: traces }
-        end
-
-        def preview_ingest(file_path:, **)
-          ingest_file(file_path: file_path, store_traces: false)
         end
 
         def ingest_directory(dir_path:, pattern: '**/{CLAUDE,MEMORY}.md', store_traces: false, **)
@@ -96,13 +97,29 @@ module Legion
           File.extname(path).casecmp?('.md') && File.file?(path) && canonical?(path)
         end
 
+        # Platform prefixes such as macOS /var may be symlinks. Reject only
+        # symlink components introduced below the first real path component.
         def canonical?(path)
-          !File.symlink?(path) && File.realpath(path) == File.expand_path(path)
+          expanded = File.expand_path(path)
+          return false if File.symlink?(expanded)
+
+          real_component_seen = false
+          cursor = File::SEPARATOR
+          expanded.split(File::SEPARATOR).drop(1).each do |component|
+            cursor = File.join(cursor, component)
+            if File.symlink?(cursor)
+              return false if real_component_seen
+            else
+              real_component_seen = true
+            end
+          end
+          true
         end
 
         # Match the caller's glob against relative names. Never use it to
         # construct a filesystem path or let a glob expand outside the root.
         def discover(root, pattern, bounds)
+          resolved_root = File.realpath(root)
           directories = ['']
           files = []
           remaining = bounds[:max_entries]
@@ -122,6 +139,7 @@ module Legion
               path = relative.empty? ? name : File.join(relative, name)
               full = File.join(root, path)
               next if File.symlink?(full) || Legion::Extensions::Coldstart::Helpers::ClaudeParser.skip_path?("#{full}/")
+              next unless inside_resolved_root?(full, resolved_root)
 
               if File.directory?(full)
                 directories << path
@@ -133,6 +151,14 @@ module Legion
             end
           end
           files.sort
+        end
+
+        def inside_resolved_root?(path, resolved_root)
+          resolved = File.realpath(path)
+          resolved == resolved_root || resolved.start_with?("#{resolved_root}#{File::SEPARATOR}")
+        rescue Errno::ENOENT, Errno::ELOOP => e
+          handle_exception(e, level: :debug, operation: :coldstart_path_containment)
+          false
         end
 
         def read_document(path, limit, max_traces)

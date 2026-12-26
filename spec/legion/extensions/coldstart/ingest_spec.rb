@@ -82,6 +82,18 @@ RSpec.describe Legion::Extensions::Coldstart::Ingest do
     end
   end
 
+  it 'accepts files below a symlinked platform temporary-directory prefix' do
+    skip 'the default temporary directory has no symlinked prefix' if File.realpath(Dir.tmpdir) == File.expand_path(Dir.tmpdir)
+
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 'CLAUDE.md')
+      File.write(path, '# Scratch notes')
+
+      expect(ingest.ingest_file(file_path: path)).to include(success: true, file: path)
+      expect(ingest.ingest_directory(dir_path: dir, pattern: 'CLAUDE.md')).to include(success: true, files_found: 1)
+    end
+  end
+
   it 'rejects oversized or invalid documents and does not report partial imports' do
     Dir.mktmpdir do |dir|
       path = File.join(dir, 'CLAUDE.md')

@@ -47,10 +47,16 @@ RSpec.describe 'lex-coldstart local persistence' do
     let(:event) { Digest::SHA256.hexdigest('confirmed occurrence') }
 
     it 'reports the new receipt and replay with the same observation count' do
-      allow(bootstrap.log).to receive(:info)
-      2.times { bootstrap.accept_observation(event_id: event) }
-      expect(bootstrap.log).to have_received(:info).with(a_string_including('recorded=true observations=1 elapsed_ms=')).once
-      expect(bootstrap.log).to have_received(:info).with(a_string_including('recorded=false observations=1 elapsed_ms=')).once
+      Dir.mktmpdir do |directory|
+        log_path = File.join(directory, 'coldstart.log')
+        Legion::Logging.setup(level: 'debug', format: :text, async: false, log_file: log_path, log_stdout: false, color: false)
+        2.times { bootstrap.accept_observation(event_id: event) }
+        output = File.read(log_path)
+        expect(output).to include('recorded=true observations=1 elapsed_ms=')
+        expect(output).to include('recorded=false observations=1 elapsed_ms=')
+      ensure
+        Legion::Logging.setup(level: 'fatal', format: :text, async: false, log_file: File::NULL, log_stdout: false, color: false)
+      end
     end
 
     it 'retains a confirmed observation arriving before Once and deduplicates across restarts' do
@@ -134,6 +140,56 @@ RSpec.describe 'lex-coldstart local persistence' do
     it 'cannot acknowledge an accepted observation without a local database' do
       Legion::Data::Local.shutdown
       expect(fresh_bootstrap.accept_observation(event_id: event)).to eq(success: false, recorded: false, reason: :storage_unavailable)
+    end
+
+    it 'rejects retained in-memory state after a local database connects' do
+      Legion::Data::Local.shutdown
+      Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { { containment: true, authority: true, privacy: true } }
+      stale = fresh_bootstrap
+      stale.begin_imprint
+      stale.record_observation
+
+      Legion::Data::Local.setup(database: @database_path)
+      verify_installation
+      expect { stale.progress }.to raise_error(Sequel::DatabaseError, /connection changed/)
+      expect { stale.firmware_loaded }.to raise_error(Sequel::DatabaseError, /connection changed/)
+      expect(fresh_bootstrap.progress).to include(started: false, observation_count: 0, firmware_loaded: false)
+    end
+
+    it 'does not publish an in-memory restart after verifier withdrawal' do
+      Legion::Data::Local.shutdown
+      Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { { containment: true, authority: true, privacy: true } }
+      bootstrap = fresh_bootstrap
+      started_at = Time.utc(2026, 4, 2, 12)
+      allow(Time).to receive(:now).and_return(started_at)
+      bootstrap.begin_imprint
+      bootstrap.record_observation
+
+      entered_window = Queue.new
+      release_window = Queue.new
+      paused = false
+      allow(bootstrap).to receive(:window).and_wrap_original do |original, state|
+        unless paused
+          paused = true
+          entered_window << true
+          release_window.pop
+        end
+        original.call(state)
+      end
+
+      worker = Thread.new { bootstrap.begin_imprint(force: true) }
+      Timeout.timeout(5) do
+        entered_window.pop
+        Legion::Extensions::Coldstart::Helpers::Bootstrap.verify_with { nil }
+        release_window << true
+        expect(worker.value).to include(reason: :firmware_unavailable, started: true, observation_count: 1)
+      end
+
+      expect(bootstrap.started_at).to eq(started_at)
+      expect(bootstrap.observation_count).to eq(1)
+    ensure
+      release_window << true
+      worker&.join(5)
     end
 
     it 'refuses stale references after a local connection change' do

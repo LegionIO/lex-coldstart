@@ -8,21 +8,21 @@ instructions, supported APIs and configuration limits.
 ## Ownership
 
 - `Actor::Imprint` is a literal `Once` job. It targets
-  `Runners::Coldstart.begin_imprint` through the normal runner path.
+  `Legion::Extensions::Coldstart::Runners::Coldstart.begin_imprint` through the normal runner path.
   Automatic subscriptions, HTTP routes and tool discovery stay disabled.
-- `Helpers::Bootstrap` owns only installation state. The host installs a
+- `Legion::Extensions::Coldstart::Helpers::Bootstrap` owns only installation state. The host installs a
   verifier for live containment, human authority and privacy controls.
   A saved flag, job payload or Markdown heading cannot establish readiness.
 - Accepted events use a unique opaque digest inside the owner's transaction.
   Read progress through the local models. Never cache an uncommitted count.
   Preserve published migrations and add a new one for schema changes.
-- `Helpers::Imprint.relationship` derives calibration from the selected
+- `Legion::Extensions::Coldstart::Helpers::Imprint.relationship` derives calibration from the selected
   relationship's accepted observations. Never use an installation count,
   elapsed time, references or idle ticks as evidence for a person.
-- `Helpers::Reference.candidates` takes fresh, explicitly approved sources
+- `Legion::Extensions::Coldstart::Helpers::Reference.candidates` takes fresh, explicitly approved sources
   from the owner and returns only opaque identifiers and match counts.
   Authorization and any later learning belong to the host.
-- `Ingest.new` handles local, bounded, explicit Markdown previews. Keep file
+- `Legion::Extensions::Coldstart::Ingest.new` handles local, bounded, explicit Markdown previews. Keep file
   readers off callable runner modules. The parser accepts text only and
   grants no operational authority or shared storage.
 

@@ -4,6 +4,7 @@ require 'legion/extensions/coldstart/helpers/imprint'
 require 'legion/data/local'
 require 'legion/data/helper'
 require 'legion/logging/helper'
+require 'legion/extensions/coldstart/receipt_store'
 
 Legion::Data::Local.register_migrations(name: :coldstart, path: File.expand_path('../local_migrations', __dir__))
 
@@ -16,8 +17,7 @@ module Legion
           include Legion::Settings::Helper
           include Legion::Logging::Helper
 
-          CHECKS = %i[containment authority privacy].freeze
-          UNVERIFIED = CHECKS.to_h { |key| [key, false] }.freeze
+          UNVERIFIED = { containment: false, authority: false, privacy: false }.freeze
           EMPTY_STATE = { started_at: nil, observation_count: 0, firmware_loaded: false, calibration_state: :not_started }.freeze
 
           @instance_lock = Mutex.new
@@ -62,6 +62,14 @@ module Legion
               @instance_lock.synchronize { @verification if @verified_connection.equal?(local_data_connection) }
             end
 
+            def registration_lock_synchronize(**, &)
+              @instance_lock.synchronize(&)
+            end
+
+            def current_verification(**)
+              @verification
+            end
+
             def firmware_checks(revision: verification, **)
               unless revision && Legion::Extensions::Coldstart.settings[:enabled].equal?(true)
                 log.debug { "action=verify_firmware status=skipped reason=#{revision ? :disabled : :no_verifier}" }
@@ -77,7 +85,7 @@ module Legion
                 return UNVERIFIED
               end
 
-              checks = CHECKS.to_h { |key| [key, results.fetch(key, nil).equal?(true)] }.freeze
+              checks = UNVERIFIED.to_h { |key, _value| [key, results.fetch(key, nil).equal?(true)] }.freeze
               elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
               log.debug { "action=verify_firmware checks=#{checks} elapsed_ms=#{elapsed_ms}" }
               checks
@@ -130,12 +138,11 @@ module Legion
             end
 
             require 'legion/extensions/coldstart/local_models/receipt'
+            receipt_store = Legion::Extensions::Coldstart::ReceiptStore.new(database: @database)
             recorded = false
             state = change do |current|
-              receipts = Legion::Data::Model::Local::Coldstart::Receipt.on(database: @database)
-              next current if receipts.first(event_id: event_id)
+              next current unless receipt_store.record(event_id: event_id)
 
-              receipts.insert(event_id: event_id)
               recorded = true
               current.merge(observation_count: current[:observation_count] + 1)
             end
@@ -226,12 +233,14 @@ module Legion
             raise Sequel::DatabaseError, 'local connection changed' unless @database.equal?(local_data_connection)
 
             unless @database
-              return @lock.synchronize do
-                proposed = yield(@memory)
-                next if revision && !revision.equal?(self.class.verification)
+              current = @lock.synchronize { @memory }
+              proposed = yield(current)
+              return current if proposed == current
 
-                @memory = proposed.merge(calibration_state: window(proposed)[:calibration_state])
-              end
+              candidate = proposed.merge(calibration_state: window(proposed)[:calibration_state])
+              return nil unless publish_memory(candidate, revision: revision)
+
+              return candidate
             end
 
             # Keep invalid configuration distinct from a database error.
@@ -245,6 +254,16 @@ module Legion
               raise Sequel::Rollback if revision && !revision.equal?(self.class.verification)
 
               saved
+            end
+          end
+
+          def publish_memory(candidate, revision:)
+            self.class.registration_lock_synchronize do
+              next false unless revision.nil? || revision.equal?(self.class.current_verification)
+              next false unless local_data_connection.nil?
+
+              @lock.synchronize { @memory = candidate }
+              true
             end
           end
 
@@ -267,7 +286,11 @@ module Legion
           end
 
           def read_state
-            return @lock.synchronize { @memory } unless @database
+            if @database.nil?
+              raise Sequel::DatabaseError, 'local connection changed' if local_data_connected?
+
+              return @lock.synchronize { @memory }
+            end
 
             row = states.first(id: 1)
             return EMPTY_STATE unless row

@@ -7,7 +7,7 @@ RSpec.describe Legion::Extensions::Coldstart::Helpers::ClaudeParser do
   let(:memory_path) { File.join(fixture_dir, 'sample_memory.md') }
   let(:claude_path) { File.join(fixture_dir, 'sample_claude.md') }
 
-  def parse(path)
+  def parse_fixture(path:, **)
     described_class.parse_document(content: File.read(path), file_path: path)
   end
 
@@ -68,7 +68,7 @@ RSpec.describe Legion::Extensions::Coldstart::Helpers::ClaudeParser do
         }
       }
       Legion::Settings.with_overlay(extensions: { coldstart: { ingest: ingest } }) do
-        traces = parse(memory_path)
+        traces = parse_fixture(path: memory_path)
         expect(traces.first).to include(trace_type: :procedural, confidence: 0, emotional_valence: -0.3, emotional_intensity: 0.3)
         expect(traces.find { |row| row[:heading_slug] == 'hard-rules' }).to include(
           trace_type: :semantic, confidence: 0, emotional_valence: 0.0, emotional_intensity: 0.6
@@ -83,14 +83,14 @@ RSpec.describe Legion::Extensions::Coldstart::Helpers::ClaudeParser do
         expect(described_class.classify_section('Other notes')).to eq(:procedural)
         expect(described_class.classify_section('Identity Auth Pattern')).to eq(:identity)
       end
-      expect(parse(memory_path).first).to include(trace_type: :semantic, confidence: 0.7, emotional_valence: 0.1)
+      expect(parse_fixture(path: memory_path).first).to include(trace_type: :semantic, confidence: 0.7, emotional_valence: 0.1)
       expect(described_class.classify_valence('CLI Gotchas')).to eq(valence: -0.4, intensity: 0.5)
     end
 
     it 'prevents an unrecognized section from becoming firmware or an unsupported trace type' do
       [:firmware, 'firmware', 'invalid', nil].each do |type|
         Legion::Settings.with_overlay(extensions: { coldstart: { ingest: { default_trace_type: type } } }) do
-          expect { parse(memory_path) }.to raise_error(ArgumentError, /default_trace_type/)
+          expect { parse_fixture(path: memory_path) }.to raise_error(ArgumentError, /default_trace_type/)
         end
       end
     end
@@ -104,7 +104,7 @@ RSpec.describe Legion::Extensions::Coldstart::Helpers::ClaudeParser do
         { sections: { hard_rules: { intensity: -0.5 } } }
       ].each do |ingest|
         Legion::Settings.with_overlay(extensions: { coldstart: { ingest: ingest } }) do
-          expect { parse(memory_path) }.to raise_error(ArgumentError, /extensions.coldstart.ingest/)
+          expect { parse_fixture(path: memory_path) }.to raise_error(ArgumentError, /extensions.coldstart.ingest/)
         end
       end
     end
@@ -213,58 +213,58 @@ RSpec.describe Legion::Extensions::Coldstart::Helpers::ClaudeParser do
     end
 
     it 'parses a MEMORY.md file into traces' do
-      traces = parse(memory_path)
+      traces = parse_fixture(path: memory_path)
       expect(traces).to be_an(Array)
       expect(traces).not_to be_empty
     end
 
     it 'keeps Hard Rules as ordinary attributed text' do
-      traces = parse(memory_path)
+      traces = parse_fixture(path: memory_path)
       rules = traces.select { |t| t[:heading_slug] == 'hard-rules' }
       expect(rules).to all(include(trace_type: :semantic, origin: :imprint))
       expect(rules.first[:content_payload]).to include('production data')
     end
 
     it 'assigns procedural type to gotchas' do
-      traces = parse(memory_path)
+      traces = parse_fixture(path: memory_path)
       procedural = traces.select { |t| t[:trace_type] == :procedural }
       expect(procedural).not_to be_empty
       expect(procedural.any? { |t| t[:content_payload].include?('Thor') }).to be true
     end
 
     it 'assigns identity type to identity sections' do
-      traces = parse(memory_path)
+      traces = parse_fixture(path: memory_path)
       identity = traces.select { |t| t[:trace_type] == :identity }
       expect(identity).not_to be_empty
     end
 
     it 'attributes MEMORY.md to the file import' do
-      traces = parse(memory_path)
+      traces = parse_fixture(path: memory_path)
       expect(traces).to all(include(origin: :imprint))
     end
 
     it 'does not present CLAUDE.md as a direct experience' do
-      traces = parse(claude_path)
+      traces = parse_fixture(path: claude_path)
       expect(traces).to all(include(origin: :imprint))
     end
 
     it 'does not award certainty based on a heading' do
-      traces = parse(memory_path)
+      traces = parse_fixture(path: memory_path)
       expect(traces).to all(include(confidence: 0.7))
     end
 
     it 'includes source_file in each trace' do
-      traces = parse(memory_path)
+      traces = parse_fixture(path: memory_path)
       expect(traces.all? { |t| t[:source_file] == memory_path }).to be true
     end
 
     it 'includes domain tags' do
-      traces = parse(memory_path)
+      traces = parse_fixture(path: memory_path)
       expect(traces.all? { |t| t[:domain_tags].is_a?(Array) && !t[:domain_tags].empty? }).to be true
     end
 
     it 'parses a CLAUDE.md file into traces' do
-      traces = parse(claude_path)
+      traces = parse_fixture(path: claude_path)
       expect(traces).not_to be_empty
       semantic = traces.select { |t| t[:trace_type] == :semantic }
       expect(semantic).not_to be_empty

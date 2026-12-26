@@ -33,7 +33,7 @@ local database reconnect, including when reopening the same file. Each
 registration is valid only for its own live connection. Only three explicit `true`
 results establish readiness. A previous success in SQLite cannot replace them.
 
-The host’s `Once` actor runs `Runners::Coldstart.begin_imprint` through the
+The host’s `Once` actor runs `Legion::Extensions::Coldstart::Runners::Coldstart.begin_imprint` through the
 normal job engine without creating a task row, starting a relationship or
 subscribing to a queue. A host can also start the installation before the
 actor fires. Repeated starts preserve the original time and count.
@@ -56,7 +56,7 @@ enable a missing control.
 ### Observation accounting
 
 The owner of an accepted human action calls
-`Helpers::Bootstrap.instance.accept_observation(event_id: digest)` inside its
+`Legion::Extensions::Coldstart::Helpers::Bootstrap.instance.accept_observation(event_id: digest)` inside its
 existing local SQLite transaction. Supply a stable, opaque, lowercase SHA-256
 digest for the unique occurrence. The receipt stores only that digest.
 The count, calibration stage and receipt commit together. A retry returns
@@ -100,7 +100,7 @@ ramp gives `:calibrated`. Elapsed time supplies no evidence.
 At verified owner selection and when making a decision, the host obtains the
 current approved references for the exact agent, person and project. It passes
 those grants and the local Knowledge matcher to
-`Helpers::Reference.candidates(scope:, references:, cues:, matcher:)`. Each
+`Legion::Extensions::Coldstart::Helpers::Reference.candidates(scope:, references:, cues:, matcher:)`. Each
 match must pass the owner’s scope check. Repeat the lookup after a revocation,
 scope change or revision change. Do not reuse references from an earlier
 decision.
@@ -178,7 +178,7 @@ a sum no greater than 2⁵³.
 | `ingest.max_traces` | 512 | Candidates per preview, up to 4096 |
 
 An oversized or invalid preview returns no partial result. Direct calls to
-`Helpers::ClaudeParser.parse_document` also honor `ingest.max_traces`.
+`Legion::Extensions::Coldstart::Helpers::ClaudeParser.parse_document` also honor `ingest.max_traces`.
 Pass a smaller nonnegative integer as `max_traces:` to reduce the remaining
 allowance, including to zero. Omitting the argument, passing `nil` or passing
 a larger integer keeps the configured limit. Other values raise `ArgumentError`.
