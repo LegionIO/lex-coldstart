@@ -9,7 +9,7 @@ module Legion
         module Coldstart
           # The declarations are intentionally separate from the runner so a
           # client-first require can replay them during host discovery.
-          # rubocop:disable Legion/Extension/DefinitionCallMismatched
+          # rubocop:disable-next Legion/Extension/DefinitionCallMismatched
           if Legion::Extensions.const_defined?(:Definitions, false)
             extend Legion::Extensions::Definitions unless respond_to?(:definition)
 
@@ -45,7 +45,6 @@ module Legion
                        remote_invocable: false, mcp_exposed: false, idempotent: true,
                        inputs: {}, outputs: { success: { type: :boolean }, multiplier: { type: :float }, imprint_active: { type: :boolean } }
           end
-          # rubocop:enable Legion/Extension/DefinitionCallMismatched
         end
       end
     end

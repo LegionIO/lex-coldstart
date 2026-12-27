@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.11] - 2026-12-27
+### Fixed
+- Scope the runner definition lint directive to its guarded declaration block so current RuboCop validates discovery without changing the registered operations.
+
 ## [0.1.10] - 2026-12-26
 ### Fixed
 - Accept previews under symlinked platform prefixes while rejecting symlinked aliases and containing directory traversal against the resolved root.
