@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.16] - 2026-12-31
+### Fixed
+- Restore the historical `legion/extensions/coldstart/runners/ingest` require spelling by loading the existing real compatibility mixin. Exclude that file from native runner discovery before registration.
+- Preserve the instance-only legacy preview/write-refusal boundary. No module-level reader, writer, generated job, HTTP route or MCP tool is restored; direct module and older-server behavior compatibility remain held.
+
 ## [0.1.15] - 2026-12-31
 ### Fixed
 - Report unknown counts after a completed local import loses its outer COMMIT acknowledgement, even when Sequel emits a rollback notification. Preserve zero counts for the verified pre-commit rollback paths; never retry an uncertain import automatically.

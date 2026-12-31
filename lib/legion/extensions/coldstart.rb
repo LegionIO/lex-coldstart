@@ -15,6 +15,11 @@ module Legion
     module Coldstart
       extend Legion::Extensions::Core if Legion::Extensions.const_defined? :Core, false
 
+      # Retain the historical require without registering the local reader as a job.
+      def self.runner_files(**)
+        super().reject { |path| File.basename(path) == 'ingest.rb' }
+      end
+
       def self.remote_invocable?(**) = false
       def self.mcp_tools?(**) = false
       def self.mcp_tools_deferred?(**) = false

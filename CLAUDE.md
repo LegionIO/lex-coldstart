@@ -28,6 +28,9 @@ instructions, supported APIs and configuration limits.
   transaction and close only a handle opened by this invocation. Never select a default/shared backend.
   Keep readers and writers off callable runner modules; the legacy mixin always refuses writes.
   Imports remain ordinary attributed text and earn no observations, human authority or approvals.
+- The historical `runners/ingest` require loads the same existing compatibility mixin.
+  `self.runner_files` excludes that exact file before native registration. Keep its
+  methods instance-only; no module reader/writer or older-server permission is inferred.
 
 ## Verification
 

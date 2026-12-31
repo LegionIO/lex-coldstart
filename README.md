@@ -176,9 +176,13 @@ links in the selected agent's local partition remain intact. Legacy `default`
 or shared-store rows are not reassigned, and local partitions add no tenant
 dimension. Reimporting creates new trace IDs; it is not an idempotent event receipt.
 
-This instance capability does not restore the removed runner require or
-module-level API. The legacy mixin below still refuses all writes. A matching
-host command must call the instance with `store_traces: true` for local ingestion;
+The historical `legion/extensions/coldstart/runners/ingest` require spelling now
+loads the same real compatibility mixin as the root entrypoint. Native
+`runner_files` exclusion keeps that file out of runner/function registration,
+generated subscriptions, HTTP routes and MCP discovery. It does not restore
+module-level reader or writer methods. The legacy mixin below still refuses all
+writes. A matching host command must call the instance with `store_traces: true`
+for local ingestion;
 preview, dry-run, source approval and revocation remain separate operations.
 With that paired host, normal explicit-path `coldstart ingest PATH` commits local
 Memory, while `coldstart preview PATH` and `ingest PATH --dry-run` store nothing.
@@ -194,7 +198,8 @@ promoted into human evidence nor rewritten into a newly selected scope.
 
 LegionIO 1.9.52 extends a local object with the deprecated
 `Legion::Extensions::Coldstart::Runners::Ingest` mixin. Requiring
-`legion/extensions/coldstart` preserves that calling convention for
+`legion/extensions/coldstart` or the historical
+`legion/extensions/coldstart/runners/ingest` preserves that calling convention for
 `coldstart preview FILE` and `coldstart ingest FILE --dry-run`. Explicit
 directory previews work for any directory other than the current working
 directory. Older commands silently supply the working directory
@@ -204,7 +209,10 @@ CLI accepts `preview .` as an explicit choice.
 The mixin cannot store traces. Legacy import requests return
 `success: false` and zero stored traces before the reader runs. Its methods
 are available only on an extended object. The job loader cannot discover
-them as runner functions.
+them as runner functions. Direct module calls remain unavailable: older generic
+Host task dispatch does not enforce the current local-only policy, even for a
+preview. Require spelling compatibility does not claim that older-server or
+historical module/write behavior is restored.
 
 **Check the response body on 1.9.52.** Its `POST /api/coldstart/ingest`
 handler returns HTTP 201 even when `data.success` is false and

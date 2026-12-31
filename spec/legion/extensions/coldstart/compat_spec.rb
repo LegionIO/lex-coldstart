@@ -24,13 +24,15 @@ RSpec.describe Legion::Extensions::Coldstart::Runners::Ingest do
     end
   end
 
-  it 'does not expose a module target or install another runner file' do
+  it 'retains the historical require spelling without exposing a module target' do
     expect(described_class.methods(false)).to be_empty
     %i[preview_ingest ingest_file ingest_directory].each do |name|
       expect(described_class.respond_to?(name, true)).to be(false)
     end
     root = Gem.loaded_specs.fetch('lex-coldstart').full_gem_path
-    expect(File).not_to exist(File.join(root, 'lib/legion/extensions/coldstart/runners/ingest.rb'))
+    expect(File).to exist(File.join(root, 'lib/legion/extensions/coldstart/runners/ingest.rb'))
+    require 'legion/extensions/coldstart/runners/ingest'
+    expect(described_class).to equal(Legion::Extensions::Coldstart::Compat::Ingest)
   end
 
   it 'returns exactly the previous preview keys using the bounded reader' do
