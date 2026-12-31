@@ -13,6 +13,7 @@ module Legion
       MAX_FILES = 64
       MAX_ENTRIES = 2048
       MAX_TRACES = 4096
+      MAX_LINKED_TRACES_PER_SECTION = 10
 
       def self.default_settings(**)
         {
@@ -30,6 +31,7 @@ module Legion
             max_files:          16,
             max_entries:        512,
             max_traces:         512,
+            coactivation_limit: MAX_LINKED_TRACES_PER_SECTION,
             sections:           {
               default:      { valence: 0.1, intensity: 0.3 },
               gotchas:      { valence: -0.4, intensity: 0.5 },

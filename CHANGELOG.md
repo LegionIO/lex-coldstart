@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.14] - 2026-12-31
+### Added
+- Allow explicit `store_traces: true` on local `Ingest` instances to commit a bounded document batch and section coactivations through Memory's agent-scoped local SQLite APIs. The default remains preview.
+- Require a genuine selected or configured agent ID, report terminal commit or rollback accurately, and close only a local connection opened by the import. Missing Memory or unavailable local storage never selects a shared backend.
+
+### Compatibility
+- Keep the legacy mixin unable to write and leave the removed runner file and module-level API unavailable. Local imports retain ordinary `:imprint` attribution and add no human observations or approvals.
+
 ## [0.1.13] - 2026-12-31
 ### Fixed
 - Preserve each concurrent manual observation in process-local bootstrap state while retaining live verifier withdrawal checks.

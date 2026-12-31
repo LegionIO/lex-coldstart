@@ -1,22 +1,28 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/coldstart/helpers/claude_parser'
+require 'legion/extensions/coldstart/helpers/local_import'
 
 module Legion
   module Extensions
     module Coldstart
-      # Explicit local previews only. The host's runner registry must never
+      # Explicit previews and opted-in local imports. The runner registry must never
       # expose a file reader or a shared-store writer to a task payload.
       class Ingest
         include Legion::Logging::Helper
 
-        def ingest_file(file_path:, store_traces: false, **)
-          unless store_traces.equal?(false)
+        def ingest_file(file_path:, store_traces: false, agent_id: nil, **)
+          unless store_traces.equal?(false) || store_traces.equal?(true)
             log.warn 'action=preview_file status=rejected reason=owner_required'
             return { success: false, error: :owner_required, traces: [], traces_parsed: 0, traces_stored: 0 }
           end
 
-          preview_ingest(file_path: file_path)
+          preview = preview_ingest(file_path: file_path)
+          return preview unless store_traces.equal?(true)
+          return preview.merge(committed: false, traces_stored: 0, traces: []) unless preview[:success]
+
+          result = Legion::Extensions::Coldstart::Helpers::LocalImport.new.commit(traces: preview[:traces], agent_id: agent_id)
+          preview.merge(result)
         end
 
         def preview_ingest(file_path:, **)
@@ -40,14 +46,26 @@ module Legion
             traces_parsed: traces.size, traces_stored: 0, traces: traces }
         end
 
-        def ingest_directory(dir_path:, pattern: '**/{CLAUDE,MEMORY}.md', store_traces: false, **)
-          started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-          log.debug { "action=preview_directory store_traces=#{!store_traces.equal?(false)}" }
-          failure = { success: false, traces: [], total_parsed: 0, total_stored: 0, files_found: 0 }
-          unless store_traces.equal?(false)
+        def ingest_directory(dir_path:, pattern: '**/{CLAUDE,MEMORY}.md', store_traces: false, agent_id: nil, **)
+          unless store_traces.equal?(false) || store_traces.equal?(true)
             log.warn 'action=preview_directory status=rejected reason=owner_required'
-            return failure.merge(error: :owner_required)
+            return { success: false, error: :owner_required, traces: [], total_parsed: 0, total_stored: 0, files_found: 0 }
           end
+
+          preview = directory_preview(dir_path: dir_path, pattern: pattern)
+          return preview unless store_traces.equal?(true)
+          return preview.merge(committed: false) unless preview[:success]
+
+          result = Legion::Extensions::Coldstart::Helpers::LocalImport.new.commit(traces: preview[:traces], agent_id: agent_id)
+          preview.merge(result.except(:traces_stored), total_stored: result[:traces_stored])
+        end
+
+        private
+
+        def directory_preview(dir_path:, pattern:)
+          started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+          log.debug 'action=preview_directory store_traces=false'
+          failure = { success: false, traces: [], total_parsed: 0, total_stored: 0, files_found: 0 }
           unless File.directory?(dir_path) && canonical?(dir_path)
             log.warn 'action=preview_directory status=rejected reason=directory_not_found'
             return failure.merge(error: 'directory not found')
@@ -74,8 +92,6 @@ module Legion
           log.info "action=preview_directory files=#{files.size} parsed=#{traces.size} elapsed_ms=#{elapsed_ms}"
           { success: true, directory: dir_path, files_found: files.size, total_parsed: traces.size, total_stored: 0, files: files, traces: traces }
         end
-
-        private
 
         def limits
           config = Legion::Extensions::Coldstart.settings[:ingest]

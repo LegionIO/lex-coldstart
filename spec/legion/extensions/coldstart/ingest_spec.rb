@@ -29,11 +29,10 @@ RSpec.describe Legion::Extensions::Coldstart::Ingest do
     expect(preview[:traces]).to all(include(origin: :imprint))
   end
 
-  it 'refuses a persistence request before reading the source even with a memory plugin' do
-    stub_const('Legion::Extensions::Agentic::Memory::Trace', Module.new)
-    expect(Legion::Extensions::Agentic::Memory::Trace).not_to receive(:shared_store)
+  it 'refuses ambiguous storage flags before reading the source' do
+    expect(Legion::Extensions::Coldstart::Helpers::LocalImport).not_to receive(:new)
     expect(File).not_to receive(:open)
-    [true, 'false', nil].each do |flag|
+    ['false', nil].each do |flag|
       expect(ingest.ingest_file(file_path: nil, store_traces: flag)).to include(
         success: false, error: :owner_required, traces_stored: 0, traces: []
       )

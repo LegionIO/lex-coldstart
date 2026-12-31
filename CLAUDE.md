@@ -22,9 +22,12 @@ instructions, supported APIs and configuration limits.
 - `Legion::Extensions::Coldstart::Helpers::Reference.candidates` takes fresh, explicitly approved sources
   from the owner and returns only opaque identifiers and match counts.
   Authorization and any later learning belong to the host.
-- `Legion::Extensions::Coldstart::Ingest.new` handles local, bounded, explicit Markdown previews. Keep file
-  readers off callable runner modules. The parser accepts text only and
-  grants no operational authority or shared storage.
+- `Legion::Extensions::Coldstart::Ingest.new` defaults to bounded Markdown previews. Only an explicit
+  `store_traces: true` instance call may commit through Memory 0.2.27's native agent-scoped local APIs.
+  Parse the whole batch before opening storage. Require a valid non-default agent, own the terminal
+  transaction and close only a handle opened by this invocation. Never select a default/shared backend.
+  Keep readers and writers off callable runner modules; the legacy mixin always refuses writes.
+  Imports remain ordinary attributed text and earn no observations, human authority or approvals.
 
 ## Verification
 

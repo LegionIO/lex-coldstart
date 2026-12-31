@@ -130,9 +130,64 @@ The reader accepts an explicit Markdown file or an explicit directory.
 The directory pattern defaults to `**/{CLAUDE,MEMORY}.md`. Directory
 traversal skips hidden entries and symbolic links. A preview returns attributed
 `:imprint` candidates to the local caller and stores zero traces.
-`store_traces: true` returns `:owner_required` before reading the source.
-Keep preview content local. The owner must approve and scope a specific
-document revision before using it for a decision.
+Default calls and `store_traces: false` remain previews. Explicit `.` directory
+previews are supported by the instance API. Keep preview content local.
+
+### Explicit local Memory imports
+
+With optional `lex-agentic-memory` 0.2.27 or newer available in the application's
+bundle, an instance can commit the parsed candidates to native local SQLite:
+
+```ruby
+reader.ingest_file(file_path: File.expand_path('CLAUDE.md'), store_traces: true)
+reader.ingest_directory(dir_path: File.expand_path('project'), store_traces: true)
+```
+
+Configure a real non-default `extensions.agentic.memory.agent_id`, or supply an
+explicit `agent_id:` on the instance call. The same agent ID selects these rows
+for Memory reads and associations. No human identity or owner tag is inferred
+from the document. Missing Memory, invalid scope or unavailable local storage
+returns `success: false` with `error:`; there is no shared cache, remote SQL or
+memory-only fallback.
+
+Applications initialize their Legion settings before importing. The paired CLI
+uses its existing settings loader without resolving secrets before local ingest;
+the importer preserves the caller's loaded configuration and overlays.
+
+The reader validates the whole bounded batch before loading optional Memory or
+opening storage. It opens only `Legion::Data::Local`, using its existing settings
+and migrations, and closes only a connection it opened. A caller-owned connection
+stays open and must already have the native Memory and Coldstart migrations
+registered. An existing outer transaction is refused because this call cannot
+acknowledge its future commit.
+
+Traces and bounded same-section coactivations commit together. File imports
+report `traces_stored`; directory imports report `total_stored`. `committed: true`
+means the owning transaction completed. A confirmed rollback reports zero stored.
+An uncertain terminal outcome or changed connection reports `committed: nil` and
+unknown stored/link counts rather than claiming a rollback; reconcile before
+retrying. Keep the local connection bound for the operation through the host's
+normal drain/reload lifecycle.
+
+Imports remain ordinary `:imprint` text with the configured weights. They add no
+human observations, readiness, source approvals or authority. Existing rows and
+links in the selected agent's local partition remain intact. Legacy `default`
+or shared-store rows are not reassigned, and local partitions add no tenant
+dimension. Reimporting creates new trace IDs; it is not an idempotent event receipt.
+
+This instance capability does not restore the removed runner require or
+module-level API. The legacy mixin below still refuses all writes. A matching
+host command must call the instance with `store_traces: true` for local ingestion;
+preview, dry-run, source approval and revocation remain separate operations.
+With that paired host, normal explicit-path `coldstart ingest PATH` commits local
+Memory, while `coldstart preview PATH` and `ingest PATH --dry-run` store nothing.
+This changes the prior preview-only normal-ingest mode. No daemon or older-host
+HTTP write path is supported, and a local refusal never falls back to HTTP.
+
+Upgrading Coldstart alone reads or rewrites no historical Memory rows. A configured
+agent change detected during import rolls back the batch; an unknown/default
+selection is refused before opening storage. Previously imported data is neither
+promoted into human evidence nor rewritten into a newly selected scope.
 
 ### Older LegionIO commands
 
@@ -176,6 +231,7 @@ a sum no greater than 2⁵³.
 | `ingest.max_files` | 16 | Files per directory preview, up to 64 |
 | `ingest.max_entries` | 512 | Directory entries visited, up to 2048 |
 | `ingest.max_traces` | 512 | Candidates per preview, up to 4096 |
+| `ingest.coactivation_limit` | 10 | Accepted traces linked per file/section on local import, from 0 to 10 |
 
 An oversized or invalid preview returns no partial result. Direct calls to
 `Legion::Extensions::Coldstart::Helpers::ClaudeParser.parse_document` also honor `ingest.max_traces`.
@@ -189,8 +245,8 @@ For Markdown, `ingest.default_trace_type` accepts `semantic` (default), `procedu
 `identity`. `ingest.confidence` defaults to 0.7. Under `ingest.sections`,
 valence ranges from −1 to 1 and intensity from 0 to 1. The `hard_rules`
 heading always has neutral valence and produces ordinary semantic candidates.
-The old `coactivation_limit` setting no longer applies because previews never
-write traces or links.
+`coactivation_limit` bounds local imports to at most 45 coactivation increments
+per section. Set it to 0 to skip linking. Previews never write traces or links.
 
 ## Development
 
