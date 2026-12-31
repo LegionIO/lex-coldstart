@@ -43,22 +43,7 @@ RSpec.describe Legion::Extensions::Coldstart::Client do
   end
 
   it 'registers the same runner definitions when the client or host loads first' do
-    definition_module = <<~RUBY
-      module Legion
-        module Extensions
-          module Definitions
-            def definition(name, **options)
-              @definitions ||= {}
-              @definitions[name.to_sym] = options
-            end
-
-            def definitions
-              @definitions || {}
-            end
-          end
-        end
-      end
-    RUBY
+    definition_module = "require 'legion/extensions/definitions'\n"
     suffix = <<~RUBY
       require 'legion/extensions/coldstart/helpers/coldstart_definitions'
       expected = %i[begin_imprint coldstart_progress imprint_active? current_multiplier]

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.17] - 2026-12-31
+### Changed
+- Use genuine named Local models through Legion Data 1.11.24 without passing database connections or datasets between business owners. Preserve both existing migration identities.
+- Record accepted event receipts and observation increments as separate confirmed operations. A duplicate is an explicit no-op with no new count evidence; a failed count retains its receipt and reports incomplete without retry or compensation.
+- Import prepared Memory traces and section links individually through the published Memory 0.2.27 store API. Preserve confirmed progress, original IDs and unknown outcomes on failure, without a Coldstart batch transaction or rollback claim.
+- Clear verifier registration at the existing owner reset entry. Preserve the local lifecycle, instance-default previews, legacy write refusal and runner-file exclusion.
+- Remove private helper visibility and redundant lint suppressions without adding runner operations; preserve positional helper signatures and accept additional keyword context.
+
 ## [0.1.16] - 2026-12-31
 ### Fixed
 - Restore the historical `legion/extensions/coldstart/runners/ingest` require spelling by loading the existing real compatibility mixin. Exclude that file from native runner discovery before registration.

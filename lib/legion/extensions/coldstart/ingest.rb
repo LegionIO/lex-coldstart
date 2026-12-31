@@ -60,9 +60,7 @@ module Legion
           preview.merge(result.except(:traces_stored), total_stored: result[:traces_stored])
         end
 
-        private
-
-        def directory_preview(dir_path:, pattern:)
+        def directory_preview(dir_path:, pattern:, **)
           started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
           log.debug 'action=preview_directory store_traces=false'
           failure = { success: false, traces: [], total_parsed: 0, total_stored: 0, files_found: 0 }

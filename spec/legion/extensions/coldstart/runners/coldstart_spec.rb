@@ -68,7 +68,7 @@ RSpec.describe Legion::Extensions::Coldstart::Runners::Coldstart do
       expect(result[:observation_count]).to eq(1)
     end
 
-    it 'returns the unique count assigned to each concurrent observation' do
+    it 'reports single-attempt contention without silently losing a successful manual observation' do
       client.begin_imprint
       bootstrap = Legion::Extensions::Coldstart::Helpers::Bootstrap.instance
       allow(bootstrap).to receive(:window).and_wrap_original do |window, state|
@@ -76,8 +76,10 @@ RSpec.describe Legion::Extensions::Coldstart::Runners::Coldstart do
         window.call(state)
       end
       results = Array.new(8) { Thread.new { client.record_observation } }.map(&:value)
-      expect(results.map { |result| result[:observation_count] }).to match_array(1..8)
-      expect(results).to all(include(success: true))
+      accepted = results.select { |result| result[:success] }
+      expect(accepted.map { |result| result[:observation_count] }).to match_array(1..accepted.size)
+      expect(results.reject { |result| result[:success] }).to all(include(reason: :state_changed))
+      expect(client.coldstart_progress[:observation_count]).to eq(accepted.size)
     end
 
     it 'transitions calibration state to consolidating at baseline threshold' do

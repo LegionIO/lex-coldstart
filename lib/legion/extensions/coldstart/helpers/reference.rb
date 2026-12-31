@@ -14,7 +14,7 @@ module Legion
           extend Legion::Settings::Helper
           extend Legion::Logging::Helper
 
-          module_function
+          extend self
 
           def candidates(scope:, references:, cues:, matcher:, **)
             started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
@@ -54,12 +54,10 @@ module Legion
 
             { document_id: match[:document_id], id: match[:id], matched_count: match[:matched_cues].uniq.size }
           end
-          private_class_method :evidence
 
           def digest?(value)
             value.instance_of?(String) && value.ascii_only? && value.match?(/\A[0-9a-f]{64}\z/)
           end
-          private_class_method :digest?
         end
       end
     end

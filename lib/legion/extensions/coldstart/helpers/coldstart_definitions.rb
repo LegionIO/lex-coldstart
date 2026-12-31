@@ -9,6 +9,8 @@ module Legion
         module Coldstart
           # The declarations are intentionally separate from the runner so a
           # client-first require can replay them during host discovery.
+          # Native definitions live in this reloadable helper; methods live in
+          # the runner required above. The cop checks only this physical file.
           # rubocop:disable-next Legion/Extension/DefinitionCallMismatched
           if Legion::Extensions.const_defined?(:Definitions, false)
             extend Legion::Extensions::Definitions unless respond_to?(:definition)

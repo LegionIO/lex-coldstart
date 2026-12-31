@@ -14,7 +14,7 @@ module Legion
           LAYERS = %i[firmware imprint_window continuous_learning].freeze
           BOOTSTRAP_TRACE_TYPES = %i[identity semantic procedural].freeze
 
-          module_function
+          extend self
 
           def imprint_active?(started_at:, observation_count:, **)
             window(started_at: started_at, observation_count: observation_count)[:imprint_active]
@@ -102,12 +102,11 @@ module Legion
             (Time.now.utc - started_at) > current[:imprint_safety_bound_seconds]
           end
 
-          def calibration(count:, baseline:, total:)
+          def calibration(count:, baseline:, total:, **)
             return :imprinting if count < baseline
 
             count < total ? :consolidating : :calibrated
           end
-          private_class_method :calibration
 
           def validate!(current: settings, **)
             raise ArgumentError, 'extensions.coldstart must be a hash' unless current.is_a?(Hash)
@@ -132,7 +131,6 @@ module Legion
           def finite?(value)
             (value.is_a?(Integer) || value.is_a?(Float)) && value.to_f.finite?
           end
-          private_class_method :finite?
         end
       end
     end

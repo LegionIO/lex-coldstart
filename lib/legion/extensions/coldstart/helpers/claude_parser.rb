@@ -7,7 +7,7 @@ module Legion
     module Coldstart
       module Helpers
         module ClaudeParser
-          module_function
+          extend self
 
           SECTION_TYPE_MAP = {
             /\bhard rules\b/i                        => :semantic,
@@ -123,7 +123,7 @@ module Legion
           # Extract individual items from a section body.
           # Bullets become individual items; paragraphs become single items;
           # code blocks are kept as single items.
-          def extract_items(body) # rubocop:disable Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
+          def extract_items(body)
             items = []
             current_item = nil
             in_code_block = false
@@ -136,7 +136,7 @@ module Legion
                   current_item = nil
                   in_code_block = false
                 else
-                  items << current_item if current_item && !current_item.strip.empty?
+                  append_item(items, current_item)
                   current_item = line
                   in_code_block = true
                 end
@@ -148,25 +148,29 @@ module Legion
                 next
               end
 
-              if line.match?(/\A\s*[-*]\s+/)
-                items << current_item if current_item && !current_item.strip.empty?
-                current_item = line.sub(/\A\s*[-*]\s+/, '').strip
-              elsif line.match?(/\A\s{2,}[-*]\s+/) || (current_item && line.match?(/\A\s{2,}\S/))
-                # Sub-bullet or continuation of current bullet
-                current_item ||= +''
-                current_item << ' ' << line.strip
-              elsif line.strip.empty?
-                items << current_item if current_item && !current_item.strip.empty?
-                current_item = nil
-              elsif current_item
-                current_item << ' ' << line.strip
-              else
-                current_item = line.strip
-              end
+              current_item = text_item(line, current_item, items)
             end
-            items << current_item if current_item && !current_item.strip.empty?
+            append_item(items, current_item)
 
             items.compact.map(&:strip).reject(&:empty?)
+          end
+
+          def append_item(items, current_item)
+            items << current_item if current_item && !current_item.strip.empty?
+          end
+
+          def text_item(line, current_item, items)
+            if line.match?(/\A\s*[-*]\s+/)
+              append_item(items, current_item)
+              line.sub(/\A\s*[-*]\s+/, '').strip
+            elsif line.strip.empty?
+              append_item(items, current_item)
+              nil
+            elsif current_item
+              current_item << ' ' << line.strip
+            else
+              line.strip
+            end
           end
 
           # Extract backtick-quoted terms and bold terms as domain tags.
@@ -187,7 +191,7 @@ module Legion
             weights_for(heading: heading, sections: Legion::Extensions::Coldstart.settings[:ingest][:sections])
           end
 
-          def trace_type_for(heading:, default_type:)
+          def trace_type_for(heading:, default_type:, **)
             SECTION_TYPE_MAP.each do |pattern, type|
               return type if heading.match?(pattern)
             end
@@ -198,9 +202,8 @@ module Legion
 
             raise ArgumentError, "extensions.coldstart.ingest.default_trace_type must be one of #{allowed.join(', ')}"
           end
-          private_class_method :trace_type_for
 
-          def weights_for(heading:, sections:)
+          def weights_for(heading:, sections:, **)
             raise ArgumentError, 'extensions.coldstart.ingest.sections must be a hash' unless sections.is_a?(Hash)
 
             match = SECTION_CATEGORIES.find { |pattern, _| heading.match?(pattern) }
@@ -213,9 +216,8 @@ module Legion
             validate_score!(name: "sections.#{category}.intensity", value: weights[:intensity], range: 0..1)
             { valence: valence, intensity: weights[:intensity] }
           end
-          private_class_method :weights_for
 
-          def trace_limit(configured:, remaining:)
+          def trace_limit(configured:, remaining:, **)
             maximum = Legion::Extensions::Coldstart::MAX_TRACES
             unless configured.is_a?(Integer) && configured.between?(1, maximum)
               raise ArgumentError, "extensions.coldstart.ingest.max_traces must be an integer in 1..#{maximum}"
@@ -226,14 +228,12 @@ module Legion
 
             [configured, remaining].min
           end
-          private_class_method :trace_limit
 
-          def validate_score!(name:, value:, range:)
+          def validate_score!(name:, value:, range:, **)
             return if (value.is_a?(Integer) || value.is_a?(Float)) && range.cover?(value)
 
             raise ArgumentError, "extensions.coldstart.ingest.#{name} must be a number in #{range}"
           end
-          private_class_method :validate_score!
 
           # Extract directory context for domain tagging (e.g., "lex-coldstart", "LegionIO").
           def extract_dir_context(file_path)

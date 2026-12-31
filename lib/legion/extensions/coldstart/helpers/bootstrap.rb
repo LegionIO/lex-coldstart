@@ -4,7 +4,7 @@ require 'legion/extensions/coldstart/helpers/imprint'
 require 'legion/data/local'
 require 'legion/data/helper'
 require 'legion/logging/helper'
-require 'legion/extensions/coldstart/receipt_store'
+require 'concurrent/atomic/atomic_reference'
 
 Legion::Data::Local.register_migrations(name: :coldstart, path: File.expand_path('../local_migrations', __dir__))
 
@@ -20,26 +20,21 @@ module Legion
           UNVERIFIED = { containment: false, authority: false, privacy: false }.freeze
           EMPTY_STATE = { started_at: nil, observation_count: 0, firmware_loaded: false, calibration_state: :not_started }.freeze
 
-          @instance_lock = Mutex.new
-
           class << self
             include Legion::Data::Helper
             include Legion::Logging::Helper
 
             def instance(**)
-              @instance_lock.synchronize do
-                connection = local_data_connection
-                @instance = new unless @instance && connection.equal?(@connection)
-                @connection = connection
-                @instance
-              end
+              local = local_data_connected?
+              @instance = new unless @instance && @local_storage == local
+              @local_storage = local
+              @instance
             end
 
             def reset!(**)
-              @instance_lock.synchronize do
-                @connection = nil
-                @instance = nil
-              end
+              @instance = nil
+              @verification = nil
+              @verifier = nil
             end
 
             # Only the in-process owner can install a block. A block returning
@@ -47,27 +42,17 @@ module Legion
             def verify_with(**, &verifier)
               raise ArgumentError, 'a local policy verifier is required' unless verifier
 
-              @instance_lock.synchronize do
-                @verified_connection = local_data_connection
-                @verification = Object.new.freeze
-                @verifier = verifier
-              end
+              @verified_local = local_data_connected?
+              @verification = Object.new.freeze
+              @verifier = verifier
               log.debug 'action=register_verifier scope=installation'
               nil
             end
 
-            # The proof belongs to this connection and registration only.
-            # Never hold the lifecycle lock while running a policy or doing I/O.
+            # The local owner replaces/clears this registration on lifecycle
+            # changes. No database connection or replacement identity is retained.
             def verification(**)
-              @instance_lock.synchronize { @verification if @verified_connection.equal?(local_data_connection) }
-            end
-
-            def registration_lock_synchronize(**, &)
-              @instance_lock.synchronize(&)
-            end
-
-            def current_verification(**)
-              @verification
+              @verification if @verified_local == local_data_connected?
             end
 
             def firmware_checks(revision: verification, **)
@@ -78,7 +63,7 @@ module Legion
 
               started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
 
-              verifier = @instance_lock.synchronize { @verifier if revision.equal?(@verification) && @verified_connection.equal?(local_data_connection) }
+              verifier = @verifier if revision.equal?(verification)
               results = verifier&.call
               unless revision.equal?(verification) && results.is_a?(Hash)
                 log.debug 'action=verify_firmware status=unverified reason=stale_or_missing_checks'
@@ -96,13 +81,12 @@ module Legion
           end
 
           def initialize(**)
-            @database = local_data_connection
-            @lock = Mutex.new
-            @memory = EMPTY_STATE
+            @local_storage = local_data_connected?
+            @memory = Concurrent::AtomicReference.new(EMPTY_STATE)
           end
 
           def begin_imprint(force: false, **)
-            log.debug { "action=begin_imprint force=#{force} storage=#{@database ? :local : :memory}" }
+            log.debug { "action=begin_imprint force=#{force} storage=#{@local_storage ? :local : :memory}" }
             verified_change do |current|
               next current if current[:started_at] && current[:firmware_loaded] && !force
 
@@ -119,8 +103,8 @@ module Legion
             report
           end
 
-          # The owner calls this inside the same local transaction that
-          # accepts a human occurrence. Keep only its opaque id for replay.
+          # Keep the caller's original opaque occurrence id. Receipt and count
+          # are separate writes: a duplicate never attempts another count.
           def accept_observation(event_id:, **)
             unless event_id.instance_of?(String) && event_id.ascii_only? && event_id.match?(/\A[0-9a-f]{64}\z/)
               raise ArgumentError, 'event_id must be an opaque SHA-256 digest'
@@ -132,23 +116,39 @@ module Legion
               log.debug 'action=accept_observation status=skipped reason=disabled'
               return { success: false, recorded: false, reason: :disabled }
             end
-            unless local_data_connected? && @database.equal?(local_data_connection)
+            unless @local_storage && local_data_connected?
               log.warn 'action=accept_observation status=skipped reason=storage_unavailable'
               return { success: false, recorded: false, reason: :storage_unavailable }
             end
 
-            require 'legion/extensions/coldstart/local_models/receipt'
-            receipt_store = Legion::Extensions::Coldstart::ReceiptStore.new(database: @database)
+            operation = :receipt
             recorded = false
-            state = change do |current|
-              next current unless receipt_store.record(event_id: event_id)
-
-              recorded = true
-              current.merge(observation_count: current[:observation_count] + 1)
+            require 'legion/extensions/coldstart/local_models/receipt'
+            configuration = settings
+            Legion::Extensions::Coldstart::Helpers::Imprint.validate!(current: configuration)
+            operation = :receipt
+            recorded = nil
+            recorded = Legion::Data::Model::Local::Coldstart::Receipt.record(event_id: event_id)
+            unless recorded
+              log.info 'action=accept_observation recorded=false duplicate=true'
+              return { success: true, recorded: false, duplicate: true }
             end
+
+            operation = :state
+            current = Legion::Data::Model::Local::Coldstart::BootstrapState.read_state
+            Legion::Data::Model::Local::Coldstart::BootstrapState.write_state(state: EMPTY_STATE) unless current
+            operation = :count
+            state = Legion::Data::Model::Local::Coldstart::BootstrapState.increment_observation(
+              baseline: configuration[:imprint_entropy_baseline],
+              total:    configuration[:imprint_entropy_baseline] + configuration[:imprint_ramp_length]
+            )
             elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
             log.info "action=accept_observation recorded=#{recorded} observations=#{state[:observation_count]} elapsed_ms=#{elapsed_ms}"
-            { success: true, recorded: recorded, observation_count: state[:observation_count] }
+            { success: true, recorded: true, duplicate: false, observation_count: state[:observation_count] }
+          rescue Sequel::Error, SystemCallError, IOError => e
+            handle_exception(e, level: :warn, operation: :coldstart_accept_observation)
+            { success: false, complete: false, recorded: recorded, reason: :persistence_failed, failed_operation: operation,
+              event_id: event_id, observation_count: nil }
           end
 
           # Explicit local clients may still record a manual observation.
@@ -185,8 +185,6 @@ module Legion
             report
           end
 
-          private
-
           def verified_change(&)
             revision = self.class.verification
             checks = self.class.firmware_checks(revision: revision)
@@ -194,6 +192,7 @@ module Legion
             return unavailable(checks, :firmware_unavailable) unless checks.values.all?
 
             state = change(revision: revision, &)
+            return unavailable(checks, :state_changed) if state.equal?(false)
             return unavailable(UNVERIFIED, :firmware_unavailable) unless state && revision.equal?(self.class.verification)
 
             snapshot(state, checks)
@@ -227,88 +226,41 @@ module Legion
                          observation_count: state[:observation_count])
           end
 
-          # Read under SQLite's writer reservation. A nested savepoint may
-          # still roll back with the owner's transaction, so never cache rows.
-          def change(revision: nil)
-            raise Sequel::DatabaseError, 'local connection changed' unless @database.equal?(local_data_connection)
+          # One conditional row write; a concurrent change is surfaced rather
+          # than overwritten or automatically retried.
+          def change(revision: nil, **)
+            raise Sequel::DatabaseError, 'local storage mode changed' unless @local_storage == local_data_connected?
 
-            unless @database
-              return @lock.synchronize do
-                current = @memory
-                proposed = yield(current)
-                next current if proposed == current
-
-                candidate = proposed.merge(calibration_state: window(proposed)[:calibration_state])
-                next nil unless publish_memory(candidate, revision: revision)
-
-                candidate
-              end
-            end
-
-            # Keep invalid configuration distinct from a database error.
             Legion::Extensions::Coldstart::Helpers::Imprint.validate!
-            @database.transaction(mode: :immediate, savepoint: true) do
-              current = read_state
-              proposed = yield(current)
-              next current if proposed == current
+            persisted = read_persisted_state if @local_storage
+            current = @local_storage ? persisted || EMPTY_STATE : @memory.get
+            proposed = yield(current)
+            return current if proposed == current
 
-              saved = save(proposed.merge(calibration_state: window(proposed)[:calibration_state]))
-              raise Sequel::Rollback if revision && !revision.equal?(self.class.verification)
+            candidate = proposed.merge(calibration_state: window(proposed)[:calibration_state])
+            return unless revision.nil? || revision.equal?(self.class.verification)
 
-              saved
-            end
+            return save(candidate, expected: persisted) if @local_storage
+            return if local_data_connected?
+            return false unless @memory.compare_and_set(current, candidate)
+
+            candidate
           end
 
-          def publish_memory(candidate, revision:)
-            self.class.registration_lock_synchronize do
-              next false unless revision.nil? || revision.equal?(self.class.current_verification)
-              next false unless local_data_connection.nil?
-
-              @memory = candidate
-              true
-            end
-          end
-
-          def states
-            raise Sequel::DatabaseError, 'local connection changed' unless @database.equal?(local_data_connection)
-
+          def save(state, expected: nil, **)
             require 'legion/extensions/coldstart/local_models/bootstrap_state'
-            Legion::Data::Model::Local::Coldstart::BootstrapState.on(database: @database)
-          end
-
-          def save(state)
-            row = {
-              started_at_i:      state[:started_at]&.to_i,
-              observation_count: state[:observation_count],
-              firmware_loaded:   state[:firmware_loaded],
-              calibration_state: state[:calibration_state].to_s
-            }
-            states.insert_conflict(target: :id, update: row).insert(row.merge(id: 1))
-            state
+            Legion::Data::Model::Local::Coldstart::BootstrapState.write_state(state: state, expected: expected)
           end
 
           def read_state
-            if @database.nil?
-              raise Sequel::DatabaseError, 'local connection changed' if local_data_connected?
+            raise Sequel::DatabaseError, 'local storage mode changed' unless @local_storage == local_data_connected?
 
-              return @lock.synchronize { @memory }
-            end
+            @local_storage ? read_persisted_state || EMPTY_STATE : @memory.get
+          end
 
-            row = states.first(id: 1)
-            return EMPTY_STATE unless row
-
-            unless row[:observation_count].is_a?(Integer) && row[:observation_count] >= 0 &&
-                   (row[:started_at_i].nil? || row[:started_at_i].is_a?(Integer)) &&
-                   %w[not_started imprinting consolidating calibrated].include?(row[:calibration_state])
-              raise Sequel::DatabaseError, 'invalid installation state'
-            end
-
-            {
-              started_at:        row[:started_at_i] ? Time.at(row[:started_at_i]).utc : nil,
-              observation_count: row[:observation_count],
-              firmware_loaded:   [true, 1].include?(row[:firmware_loaded]),
-              calibration_state: row[:calibration_state].to_sym
-            }
+          def read_persisted_state(**)
+            require 'legion/extensions/coldstart/local_models/bootstrap_state'
+            Legion::Data::Model::Local::Coldstart::BootstrapState.read_state
           end
         end
       end

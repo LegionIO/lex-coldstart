@@ -18,8 +18,8 @@ follow the live controls and the relationship's calibration stage. At info
 level, `action=begin_imprint` reports readiness and elapsed milliseconds,
 `action=accept_observation` distinguishes new receipts from replays, and
 `action=reference_candidates` reports the matched and selected counts.
-A receipt may still roll back with its owner's transaction. Warnings identify
-failed controls, unavailable storage and rejected file previews.
+Warnings identify failed controls, unavailable storage, incomplete writes and
+rejected file previews. No document content or observation text is logged.
 
 ## Installation readiness
 
@@ -30,7 +30,10 @@ return the results under `:containment`, `:authority` and `:privacy`. Install
 the verifier during agent startup, refresh it after extension discovery and
 detach it with `verify_with { nil }` at shutdown. Reinstall it after each
 local database reconnect, including when reopening the same file. Each
-registration is valid only for its own live connection. Only three explicit `true`
+registration belongs to that owner lifecycle. After draining active work, call
+`Bootstrap.reset!` before replacing or clearing the local owner; it clears the
+instance and verifier registration. Coldstart retains no connection identity and
+does not detect an uncoordinated local-to-local reconnect. Only three explicit `true`
 results establish readiness. A previous success in SQLite cannot replace them.
 
 The host’s `Once` actor runs `Legion::Extensions::Coldstart::Runners::Coldstart.begin_imprint` through the
@@ -56,14 +59,21 @@ enable a missing control.
 ### Observation accounting
 
 The owner of an accepted human action calls
-`Legion::Extensions::Coldstart::Helpers::Bootstrap.instance.accept_observation(event_id: digest)` inside its
-existing local SQLite transaction. Supply a stable, opaque, lowercase SHA-256
+`Legion::Extensions::Coldstart::Helpers::Bootstrap.instance.accept_observation(event_id: digest)`.
+Supply a stable, opaque, lowercase SHA-256
 digest for the unique occurrence. The receipt stores only that digest.
-The count, calibration stage and receipt commit together. A retry returns
-`recorded: false`. An outer rollback discards all three changes. A confirmed
-action arriving before the startup actor is retained.
+The receipt is inserted once, followed by a separate arithmetic count and
+calibration update. Confirmed writes return `recorded: true`, `duplicate: false`
+and the actual returned count. A duplicate returns `success: true`,
+`recorded: false`, `duplicate: true` without further work or new count evidence.
+It does not establish whether an earlier count update completed. An actual failed
+or uncertain write returns `success: false`, `complete: false`, the original
+`event_id`, `failed_operation` and an unknown count. A count failure retains the
+receipt; a later duplicate never credits it again. No automatic retry,
+compensation or cross-row atomicity is provided. A confirmed action arriving
+before the startup actor is retained.
 
-Legion Data 1.11.12 or newer manages the local `bootstrap_state` and
+Legion Data 1.11.24 or newer manages the local `bootstrap_state` and
 `coldstart_receipts` tables. Upgrade the local migrations before accepting
 events. Without a local connection the manual client can use process-local
 state, but the owner cannot receive a durable acknowledgement.
@@ -158,17 +168,19 @@ The reader validates the whole bounded batch before loading optional Memory or
 opening storage. It opens only `Legion::Data::Local`, using its existing settings
 and migrations, and closes only a connection it opened. A caller-owned connection
 stays open and must already have the native Memory and Coldstart migrations
-registered. An existing outer transaction is refused because this call cannot
-acknowledge its future commit.
+registered. Invoke the importer outside a caller-owned database transaction so
+its individual acknowledgements describe completed writes.
 
-Traces and bounded same-section coactivations commit together. File imports
-report `traces_stored`; directory imports report `total_stored`. `committed: true`
-means the owning transaction completed. A confirmed rollback reports zero stored.
-An uncertain terminal outcome or changed connection reports `committed: nil` and
-unknown stored/link counts rather than claiming a rollback; reconcile before
-retrying. A rollback notification following a completed batch without a COMMIT
-acknowledgement does not establish zero writes. Keep the local connection bound for the operation through the host's
-normal drain/reload lifecycle.
+Traces and bounded same-section coactivations are individually flushed through
+Memory's existing native store. Coldstart adds no transaction. File imports report
+`traces_stored`; directory imports report `total_stored`. `committed: true` and
+`complete: true` mean all operations returned confirmed success, without a batch
+atomicity claim. Failure preserves confirmed rows and returns `complete: false`,
+the confirmed trace/link counts, original `prepared_trace_ids` and any pending
+trace or link. An uncertain operation reports `committed: nil` and unknown total
+counts. There is no automatic retry or compensation. Published Memory 0.2.27
+retains its own existing per-flush persistence internals. Keep the local store
+stable through the host's normal setup, drain and close lifecycle.
 
 Imports remain ordinary `:imprint` text with the configured weights. They add no
 human observations, readiness, source approvals or authority. Existing rows and
@@ -190,7 +202,7 @@ This changes the prior preview-only normal-ingest mode. No daemon or older-host
 HTTP write path is supported, and a local refusal never falls back to HTTP.
 
 Upgrading Coldstart alone reads or rewrites no historical Memory rows. A configured
-agent change detected during import rolls back the batch; an unknown/default
+agent change detected during import stops further work and preserves completed writes; an unknown/default
 selection is refused before opening storage. Previously imported data is neither
 promoted into human evidence nor rewritten into a newly selected scope.
 

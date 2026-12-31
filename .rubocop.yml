@@ -1,37 +1,11 @@
 inherit_gem:
   rubocop-legion: config/lex.yml
 
-# Actors use modern Ruby one-liner `def time = N` syntax which this cop does not recognize
-Legion/Extension/EveryActorRequiresTime:
-  Enabled: false
+Style/ModuleFunction:
+  EnforcedStyle: extend_self
 
-# RunnerReturnHash fires on private helper methods that intentionally return non-Hash values
-Legion/Extension/RunnerReturnHash:
-  Enabled: false
-
-# Files in this gem use direct Legion::* calls intentionally (no helper mixin in helpers/classes)
-Legion/HelperMigration/DirectLogging:
-  Enabled: false
-
-Legion/HelperMigration/OldLoggingMethods:
-  Enabled: false
-
-Legion/HelperMigration/DirectJson:
-  Enabled: false
-
-Legion/HelperMigration/DirectLlm:
-  Enabled: false
-
-Legion/HelperMigration/DirectCache:
-  Enabled: false
-
-Legion/HelperMigration/DirectData:
-  Enabled: false
-
-Legion/HelperMigration/DirectKnowledge:
-  Enabled: false
-
-# Mutable class instance variables are intentional (protected by mutex)
+# The existing process-local owner is cleared explicitly by its lifecycle.
+# Persistence uses named-model conditional writes, without explicit locks.
 ThreadSafety/MutableClassInstanceVariable:
   Enabled: false
 
