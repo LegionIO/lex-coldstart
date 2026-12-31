@@ -70,6 +70,11 @@ RSpec.describe Legion::Extensions::Coldstart::Runners::Coldstart do
 
     it 'returns the unique count assigned to each concurrent observation' do
       client.begin_imprint
+      bootstrap = Legion::Extensions::Coldstart::Helpers::Bootstrap.instance
+      allow(bootstrap).to receive(:window).and_wrap_original do |window, state|
+        Thread.pass
+        window.call(state)
+      end
       results = Array.new(8) { Thread.new { client.record_observation } }.map(&:value)
       expect(results.map { |result| result[:observation_count] }).to match_array(1..8)
       expect(results).to all(include(success: true))

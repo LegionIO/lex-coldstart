@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.13] - 2026-12-31
+### Fixed
+- Preserve each concurrent manual observation in process-local bootstrap state while retaining live verifier withdrawal checks.
+- Report containment-check exceptions at warning level through the native exception helper and accept additional keyword context in the receipt store.
+
 ## [0.1.12] - 2026-12-31
 ### Fixed
 - Compile SQLite against Ruby 4.1 preview ABIs during development and CI so local persistence checks run with a compatible native extension. Stable Ruby resolution and runtime requirements are unchanged.

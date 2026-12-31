@@ -233,14 +233,16 @@ module Legion
             raise Sequel::DatabaseError, 'local connection changed' unless @database.equal?(local_data_connection)
 
             unless @database
-              current = @lock.synchronize { @memory }
-              proposed = yield(current)
-              return current if proposed == current
+              return @lock.synchronize do
+                current = @memory
+                proposed = yield(current)
+                next current if proposed == current
 
-              candidate = proposed.merge(calibration_state: window(proposed)[:calibration_state])
-              return nil unless publish_memory(candidate, revision: revision)
+                candidate = proposed.merge(calibration_state: window(proposed)[:calibration_state])
+                next nil unless publish_memory(candidate, revision: revision)
 
-              return candidate
+                candidate
+              end
             end
 
             # Keep invalid configuration distinct from a database error.
@@ -262,7 +264,7 @@ module Legion
               next false unless revision.nil? || revision.equal?(self.class.current_verification)
               next false unless local_data_connection.nil?
 
-              @lock.synchronize { @memory = candidate }
+              @memory = candidate
               true
             end
           end

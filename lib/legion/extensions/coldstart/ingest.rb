@@ -157,7 +157,7 @@ module Legion
           resolved = File.realpath(path)
           resolved == resolved_root || resolved.start_with?("#{resolved_root}#{File::SEPARATOR}")
         rescue Errno::ENOENT, Errno::ELOOP => e
-          handle_exception(e, level: :debug, operation: :coldstart_path_containment)
+          handle_exception(e, level: :warn, operation: :coldstart_path_containment)
           false
         end
 
