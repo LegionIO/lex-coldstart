@@ -93,7 +93,7 @@ module Legion
           def write_batch(traces:)
             @stored = []
             @pairs = []
-            @entered = @committed = @rolled_back = @binding_changed = false
+            @entered = @body_completed = @committed = @rolled_back = @binding_changed = false
             @database.transaction(mode: :immediate) do
               @entered = true
               @database.after_commit { @committed = true }
@@ -105,6 +105,7 @@ module Legion
               link_candidates(client: client, traces: traces)
               verify_batch(traces: traces)
               current_context!
+              @body_completed = true
             end
             raise Rejected.new(reason: :commit_unknown) unless @committed
 
@@ -113,7 +114,7 @@ module Legion
           rescue Rejected, Sequel::Error, IOError, SystemCallError => e
             handle_exception(e, level: :warn, operation: :coldstart_local_import)
             return failure(reason: :post_commit_failed).merge(committed: true, traces_stored: @stored.size, links_recorded: @pairs.size) if @committed
-            if @binding_changed || (@entered && !@rolled_back)
+            if @binding_changed || @body_completed || (@entered && !@rolled_back)
               return failure(reason: :commit_unknown).merge(committed: nil, traces_stored: nil,
                                                             links_recorded: nil)
             end

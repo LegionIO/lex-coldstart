@@ -232,6 +232,32 @@ RSpec.describe 'Coldstart explicit local Memory imports' do
     expect(scoped_view.count).to eq(3)
   end
 
+  it 'does not equate Sequel rollback notification with rollback after a lost outer COMMIT acknowledgement' do
+    database = open_local
+    attempted = notified = false
+    allow(database).to receive(:after_rollback).and_wrap_original do |original, options = {}, &callback|
+      original.call(options) do
+        notified = true if options.empty?
+        callback.call
+      end
+    end
+    allow(database).to receive(:commit_transaction).and_wrap_original do |original, connection, options|
+      result = original.call(connection, options)
+      if options[:mode] == :immediate && !options[:savepoint]
+        attempted = true
+        raise Sequel::DatabaseDisconnectError, 'synthetic lost outer COMMIT acknowledgement'
+      end
+      result
+    end
+
+    expect(ingest.ingest_file(file_path: source, store_traces: true)).to include(
+      success: false, committed: nil, error: :commit_unknown, traces_stored: nil, links_recorded: nil
+    )
+    expect(attempted).to be(true)
+    expect(notified).to be(true)
+    expect(scoped_view.count).to eq(3)
+  end
+
   it 'preserves an existing connection when the optional Memory client cannot load' do
     database = open_local
     allow_any_instance_of(Legion::Extensions::Coldstart::Helpers::LocalImport).to receive(:require).and_call_original

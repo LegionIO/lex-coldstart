@@ -166,7 +166,8 @@ report `traces_stored`; directory imports report `total_stored`. `committed: tru
 means the owning transaction completed. A confirmed rollback reports zero stored.
 An uncertain terminal outcome or changed connection reports `committed: nil` and
 unknown stored/link counts rather than claiming a rollback; reconcile before
-retrying. Keep the local connection bound for the operation through the host's
+retrying. A rollback notification following a completed batch without a COMMIT
+acknowledgement does not establish zero writes. Keep the local connection bound for the operation through the host's
 normal drain/reload lifecycle.
 
 Imports remain ordinary `:imprint` text with the configured weights. They add no

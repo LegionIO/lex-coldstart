@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.15] - 2026-12-31
+### Fixed
+- Report unknown counts after a completed local import loses its outer COMMIT acknowledgement, even when Sequel emits a rollback notification. Preserve zero counts for the verified pre-commit rollback paths; never retry an uncertain import automatically.
+
 ## [0.1.14] - 2026-12-31
 ### Added
 - Allow explicit `store_traces: true` on local `Ingest` instances to commit a bounded document batch and section coactivations through Memory's agent-scoped local SQLite APIs. The default remains preview.
