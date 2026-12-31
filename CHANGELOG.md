@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.12] - 2026-12-31
+### Fixed
+- Compile SQLite against Ruby 4.1 preview ABIs during development and CI so local persistence checks run with a compatible native extension. Stable Ruby resolution and runtime requirements are unchanged.
+
 ## [0.1.11] - 2026-12-27
 ### Fixed
 - Scope the runner definition lint directive to its guarded declaration block so current RuboCop validates discovery without changing the registered operations.
