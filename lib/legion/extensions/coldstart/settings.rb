@@ -7,11 +7,19 @@ module Legion
     module Coldstart
       extend Legion::Settings::Helper
 
-      # Bound the quadratic pairing operation to at most 45 links per section.
+      MAX_REFERENCES = 32
+      MAX_CANDIDATES = 8
+      MAX_FILE_BYTES = 1_048_576
+      MAX_FILES = 64
+      MAX_ENTRIES = 2048
+      MAX_TRACES = 4096
       MAX_LINKED_TRACES_PER_SECTION = 10
 
       def self.default_settings(**)
         {
+          enabled:                      true,
+          max_references:               8,
+          max_candidates:               3,
           imprint_entropy_baseline:     50,
           imprint_ramp_length:          50,
           imprint_max_multiplier:       3.0,
@@ -19,6 +27,10 @@ module Legion
           ingest:                       {
             default_trace_type: :semantic,
             confidence:         0.7,
+            max_file_bytes:     262_144,
+            max_files:          16,
+            max_entries:        512,
+            max_traces:         512,
             coactivation_limit: MAX_LINKED_TRACES_PER_SECTION,
             sections:           {
               default:      { valence: 0.1, intensity: 0.3 },
@@ -34,5 +46,5 @@ module Legion
   end
 end
 
-# GAIA and Self can require the imprint helper before extension discovery.
+# Standalone consumers can require the imprint helper before extension discovery.
 Legion::Settings.get.load_module_settings(extensions: { coldstart: Legion::Extensions::Coldstart.default_settings })

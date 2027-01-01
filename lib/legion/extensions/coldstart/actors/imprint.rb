@@ -7,24 +7,14 @@ module Legion
     module Coldstart
       module Actor
         class Imprint < Legion::Extensions::Actors::Once
-          def runner_class
+          check_subtask false
+
+          def runner_class(**)
             Legion::Extensions::Coldstart::Runners::Coldstart
           end
 
-          def runner_function
-            'begin_imprint'
-          end
-
-          def use_runner?
-            false
-          end
-
-          def check_subtask?
-            false
-          end
-
-          def generate_task?
-            false
+          def function(**)
+            :begin_imprint
           end
         end
       end

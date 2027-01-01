@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/coldstart/helpers/bootstrap'
+require 'legion/extensions/coldstart/helpers/local_routes'
 require 'legion/logging/helper'
 
 module Legion
@@ -8,54 +9,38 @@ module Legion
     module Coldstart
       module Runners
         module Coldstart
-          # The standalone client can run before the host injects its Lex helpers.
           include Legion::Logging::Helper
+
           extend self
 
-          def begin_imprint(force: false, **)
-            progress = bootstrap.begin_imprint(force: force, load_firmware: true)
-            log.info "[coldstart] imprint begun: force=#{force} multiplier=#{progress[:current_multiplier]}x"
-            {
-              success:           true,
-              started:           true,
-              imprint_active:    progress[:imprint_active],
-              multiplier:        progress[:current_multiplier],
-              observation_count: progress[:observation_count],
-              calibration_state: progress[:calibration_state]
-            }
-          end
+          extend Legion::Extensions::Coldstart::Helpers::LocalRoutes
 
-          def record_observation(**)
-            progress = bootstrap.record_observation
-            log.debug "[coldstart] observation: count=#{progress[:observation_count]} " \
-                      "calibration=#{progress[:calibration_state]} layer=#{progress[:current_layer]}"
-            progress.slice(:observation_count, :calibration_state, :current_layer, :current_multiplier).merge(success: true)
+          # The job accepts neither a reset flag nor policy assertions.
+          def begin_imprint(**)
+            started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            log.debug 'action=begin_imprint scope=installation'
+            state = Legion::Extensions::Coldstart::Helpers::Bootstrap.instance.begin_imprint
+            elapsed_ms = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started) * 1000).round(2)
+            log.info "[coldstart] installation started=#{state[:started]} firmware_loaded=#{state[:firmware_loaded]} " \
+                     "action=begin_imprint outcome=#{state[:reason] || :ready} observations=#{state[:observation_count]} elapsed_ms=#{elapsed_ms}"
+            state.merge(success: !state.key?(:reason), multiplier: state[:current_multiplier])
           end
 
           def coldstart_progress(**)
-            progress = bootstrap.progress
-            log.debug "[coldstart] progress: #{progress.inspect}"
-            progress.merge(success: true)
+            log.debug 'action=coldstart_progress scope=installation'
+            Legion::Extensions::Coldstart::Helpers::Bootstrap.instance.progress.merge(success: true)
           end
 
           def imprint_active?(**)
-            active = bootstrap.imprint_active?
-            log.debug "[coldstart] imprint_active?=#{active}"
+            active = Legion::Extensions::Coldstart::Helpers::Bootstrap.instance.imprint_active?
+            log.debug { "action=imprint_active active=#{active}" }
             { success: true, active: active }
           end
 
           def current_multiplier(**)
-            progress = bootstrap.progress
-            multiplier = progress[:current_multiplier]
-            active = progress[:imprint_active]
-            log.debug "[coldstart] multiplier=#{multiplier} imprint_active=#{active}"
-            { success: true, multiplier: multiplier, imprint_active: active }
-          end
-
-          private
-
-          def bootstrap
-            Legion::Extensions::Coldstart::Helpers::Bootstrap.instance
+            progress = Legion::Extensions::Coldstart::Helpers::Bootstrap.instance.progress
+            log.debug { "action=current_multiplier active=#{progress[:imprint_active]} multiplier=#{progress[:current_multiplier]}" }
+            { success: true, multiplier: progress[:current_multiplier], imprint_active: progress[:imprint_active] }
           end
         end
       end
