@@ -13,9 +13,11 @@ instructions, supported APIs and configuration limits.
 - `Legion::Extensions::Coldstart::Helpers::Bootstrap` owns only installation state. The host installs a
   verifier for live containment, human authority and privacy controls.
   A saved flag, job payload or Markdown heading cannot establish readiness.
-- Accepted events use a unique opaque digest inside the owner's transaction.
-  Read progress through the local models. Never cache an uncommitted count.
-  Preserve published migrations and add a new one for schema changes.
+- Accepted events use a unique opaque digest for an insert-once receipt, followed
+  by a separate count update. A duplicate adds no count; a failed or uncertain
+  count update leaves the receipt in place and reports an unknown count. Read progress
+  through the local models. Preserve published migrations and add a new one for
+  schema changes.
 - `Legion::Extensions::Coldstart::Helpers::Imprint.relationship` derives calibration from the selected
   relationship's accepted observations. Never use an installation count,
   elapsed time, references or idle ticks as evidence for a person.
@@ -24,8 +26,10 @@ instructions, supported APIs and configuration limits.
   Authorization and any later learning belong to the host.
 - `Legion::Extensions::Coldstart::Ingest.new` defaults to bounded Markdown previews. Only an explicit
   `store_traces: true` instance call may commit through Memory 0.2.27's native agent-scoped local APIs.
-  Parse the whole batch before opening storage. Require a valid non-default agent, own the terminal
-  transaction and close only a handle opened by this invocation. Never select a default/shared backend.
+  Parse the whole batch before opening storage. Require a valid non-default agent,
+  flush each trace and link through Memory's native store, and preserve confirmed
+  progress and pending IDs on failure. There is no Coldstart batch transaction.
+  Close only a handle opened by this invocation. Never select a default/shared backend.
   Keep readers and writers off callable runner modules; the legacy mixin always refuses writes.
   Imports remain ordinary attributed text and earn no observations, human authority or approvals.
 - The historical `runners/ingest` require loads the same existing compatibility mixin.
@@ -36,5 +40,6 @@ instructions, supported APIs and configuration limits.
 
 Run the full RSpec and RuboCop commands in the workspace instructions. Use
 isolated local SQLite databases, synthetic documents and a synthetic HOME.
-Confirm rollback, duplicate delivery, verifier withdrawal, source isolation
-and an actual Once job with the host's actor and runner builders.
+Confirm partial and uncertain write outcomes, duplicate delivery, verifier
+withdrawal, source isolation and an actual Once job with the host's actor and
+runner builders.
